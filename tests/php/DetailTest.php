@@ -34,6 +34,44 @@ class DetailTest extends Test_Case {
 		$this->assertStringContainsString( 'dinv_vehicle=42-bmw-x5-xdrive30d', $url );
 	}
 
+	/** @dataProvider url_formats */
+	public function test_detail_url_preserves_context( string $structure, string $path, string $expected ): void {
+		$this->set_permalink_structure( $structure );
+		$this->assertSame( home_url( $expected ), Detail::url( $this->vehicle( 42 ), home_url( $path ) ) );
+	}
+
+	public function url_formats(): array {
+		return array(
+			'plain' => array( '', '/?page_id=5&lang=fr#old', '/?page_id=5&lang=fr&dinv_vehicle=42-bmw-x5-xdrive30d' ),
+			'pretty' => array( '/%postname%/', '/cars/vehicle/12-old/?lang=fr#old', '/cars/vehicle/42-bmw-x5-xdrive30d/?lang=fr' ),
+		);
+	}
+
+	public function test_configured_plain_destination_resolves_without_another_redirect(): void {
+		$this->set_permalink_structure( '' );
+		$id = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+		Settings::save( array( 'detail_page' => (string) $id ) );
+		$this->store( array( $this->vehicle( 42 ) ) );
+		$this->go_to( Detail::url( $this->vehicle( 42 ) ) );
+		$this->assertSame( $id, get_queried_object_id() );
+		set_query_var( Detail::QUERY_VAR, Detail::slug( $this->vehicle( 42 ) ) );
+		$vehicle = new \ReflectionProperty( Detail::class, 'vehicle' );
+		$vehicle->setValue( null, false );
+		$guard = static function () { throw new \RuntimeException( 'Unexpected redirect from canonical destination' ); };
+		add_filter( 'wp_redirect', $guard );
+		try {
+			Detail::template_redirect();
+			$this->assertFalse( is_404() );
+			\DealerInventory\Repository::deactivate_missing( 'default', 'sold' );
+			$vehicle->setValue( null, false );
+			Detail::template_redirect();
+			$this->assertTrue( is_404() );
+		} finally {
+			remove_filter( 'wp_redirect', $guard );
+			$vehicle->setValue( null, false );
+		}
+	}
+
 	public function test_view_model_and_json_ld(): void {
 		$this->store( array( $this->vehicle( 7, array( 'previous_price' => 52000.0, 'detail_json' => null ) ) ) );
 		\DealerInventory\Repository::store_details(

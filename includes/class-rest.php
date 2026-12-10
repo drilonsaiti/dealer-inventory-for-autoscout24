@@ -80,27 +80,32 @@ final class Rest {
 	public static function vehicles( WP_REST_Request $request ): WP_REST_Response {
 		$params = $request->get_query_params();
 
-		$locale = preg_replace( '/[^A-Za-z_]/', '', (string) ( $params['dinv_locale'] ?? '' ) );
-		if ( ! self::switch_locale( $locale ) ) {
-			return self::render_vehicles( $params );
-		}
-
+		$locale   = preg_replace( '/[^A-Za-z_]/', '', (string) ( $params['dinv_locale'] ?? '' ) );
+		$switched = self::switch_locale( $locale );
 		$language = static fn() => I18n::two_letter( $locale );
-		add_filter( 'dinv_current_language', $language );
+		if ( $switched ) {
+			add_filter( 'dinv_current_language', $language );
+		}
+		$base     = Shortcode::sanitize_base_url( (string) wp_unslash( $params['dinv_base'] ?? '' ) );
+		$previous = Detail::set_context_base( $base );
 		try {
-			return self::render_vehicles( $params );
+			return self::render_vehicles( $params, $base );
 		} finally {
-			remove_filter( 'dinv_current_language', $language );
-			restore_previous_locale();
+			Detail::set_context_base( $previous );
+			if ( $switched ) {
+				remove_filter( 'dinv_current_language', $language );
+				restore_previous_locale();
+			}
 		}
 	}
 
 	/**
 	 * Render the response in the current locale.
 	 *
-	 * @param array $params Query parameters.
+	 * @param array  $params Query parameters.
+	 * @param string $base   Inventory page path and query.
 	 */
-	private static function render_vehicles( array $params ): WP_REST_Response {
+	private static function render_vehicles( array $params, string $base ): WP_REST_Response {
 		// Settings of the instance (only groups the browser may send).
 		$atts = array();
 		foreach ( Schema::instance_fields() as $attr => $field ) {
@@ -109,11 +114,6 @@ final class Rest {
 			}
 		}
 		$config = Schema::resolve( $atts );
-
-		$base = Shortcode::sanitize_base_url( (string) wp_unslash( $params['dinv_base'] ?? '' ) );
-		if ( '' !== $base ) {
-			Detail::set_context_base( (string) strtok( $base, '?' ) );
-		}
 
 		$inventory = new Inventory( $config, $params, '', $config['url_state'] ? $base : '', true );
 		$results   = $inventory->results;

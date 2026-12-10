@@ -107,6 +107,14 @@ class RestTest extends Test_Case {
 		$this->assertSame( 3, $data['facets']['makes']['bmw'] );
 	}
 
+	public function test_local_links_keep_subdirectory_and_base_query(): void {
+		$this->set_permalink_structure( '' );
+		update_option( 'home', 'http://example.org/dealer' );
+		$this->fixture();
+		$data = $this->get( '/vehicles', array( 'link_to' => 'local', 'dinv_base' => '/dealer/?page_id=5&lang=fr' ) )->get_data();
+		$this->assertStringContainsString( 'http://example.org/dealer/?page_id=5&lang=fr&dinv_vehicle=', html_entity_decode( $data['html'] ) );
+	}
+
 	public function test_items_part_returns_only_vehicles(): void {
 		$this->fixture();
 

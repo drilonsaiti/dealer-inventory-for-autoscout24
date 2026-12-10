@@ -193,8 +193,10 @@ final class Detail {
 	 *
 	 * @param string $path Same-site relative path of the inventory page.
 	 */
-	public static function set_context_base( string $path ): void {
-		self::$context_base = $path;
+	public static function set_context_base( string $path ): string {
+		$previous           = self::$context_base;
+		self::$context_base = Shortcode::sanitize_base_url( $path );
+		return $previous;
 	}
 
 	/**
@@ -211,7 +213,7 @@ final class Detail {
 			return '';
 		}
 
-		$page = strtok( $page, '?#' );
+		$page = explode( '#', $page, 2 )[0];
 		$slug = self::slug( $vehicle );
 
 		if ( ! get_option( 'permalink_structure' ) ) {
@@ -219,8 +221,9 @@ final class Detail {
 		}
 
 		// Remove an endpoint the page URL already carries (links rendered on a detail page).
-		$page = (string) preg_replace( '#/' . preg_quote( self::base(), '#' ) . '/[^/]+/?$#', '/', $page );
-		return user_trailingslashit( trailingslashit( $page ) . self::base() . '/' . $slug );
+		$parts = explode( '?', $page, 2 );
+		$page  = (string) preg_replace( '#/' . preg_quote( self::base(), '#' ) . '/[^/]+/?$#', '/', $parts[0] );
+		return user_trailingslashit( trailingslashit( $page ) . self::base() . '/' . $slug ) . ( isset( $parts[1] ) ? '?' . $parts[1] : '' );
 	}
 
 	/**
@@ -239,7 +242,7 @@ final class Detail {
 		}
 
 		if ( '' !== self::$context_base ) {
-			return home_url( self::$context_base );
+			return \WP_Http::make_absolute_url( self::$context_base, home_url( '/' ) );
 		}
 
 		$queried = get_queried_object_id();
