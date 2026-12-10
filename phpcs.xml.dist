@@ -3,6 +3,7 @@
 	<description>WordPress Coding Standards and PHP compatibility for the plugin.</description>
 
 	<file>.</file>
+	<exclude-pattern>/build/*</exclude-pattern>
 	<exclude-pattern>/vendor/*</exclude-pattern>
 	<exclude-pattern>/node_modules/*</exclude-pattern>
 	<exclude-pattern>/wp-tests-config.php</exclude-pattern>
