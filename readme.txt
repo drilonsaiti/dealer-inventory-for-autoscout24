@@ -40,7 +40,9 @@ Version 1.0 supports **AutoScout24 Switzerland** (autoscout24.ch). The plugin is
 
 **What you need**
 
-API credentials (Client ID and Client Secret) and your Seller ID from AutoScout24. AutoScout24 issues API access to dealers on request; contact your AutoScout24 account manager or customer service.
+PHP intl is optional. Without it, prices use the currency code and WordPress number formatting.
+
+You need API credentials (Client ID and Client Secret) and your Seller ID from AutoScout24. AutoScout24 issues API access to dealers on request; contact your AutoScout24 account manager or customer service.
 
 This plugin is not affiliated with, endorsed by or sponsored by AutoScout24 or SMG Swiss Marketplace Group. AutoScout24 is a trademark of its owner.
 
@@ -105,7 +107,7 @@ Yes. Use the "Vehicle Inventory" widget, or the Shortcode or HTML widget. Elemen
 
 = Does it work with page caching? =
 
-Yes. If a cached page is older than the latest synchronization, the list refreshes itself in the background. List requests are cacheable by CDNs because they carry the inventory version.
+Yes. Interactive inventories check the version when cached HTML is at least five minutes old. If the stock version changed and the visitor has not interacted, the results and filter choices refresh. Static inventories update when the page cache expires or is purged. Anonymous list responses with the current inventory version are cacheable by CDNs.
 
 = Is it multilingual? =
 
@@ -130,6 +132,12 @@ Filters work with the keyboard, focus is always visible, result counts are annou
 = What happens when I delete the plugin? =
 
 By default the settings, stored vehicles and logs are kept, so a reinstall works without entering the credentials again. To remove everything, set **Synchronization → When the plugin is deleted** to "Remove everything" before deleting. Scheduled events and caches are always removed.
+
+= What happens when synchronization fails? =
+
+Incomplete listing downloads and failed vehicle writes retain the previous set of visible vehicles. An explicitly empty, complete stock download hides all vehicles. An incomplete warranty download keeps the previous warranty flags. The database checks the sync lease as it writes vehicles, warranty flags, seller details and sync status. A worker that resumes after takeover cannot overwrite its successor?s data.
+
+API rate-limit errors record Retry-After when available. The normal sync schedule continues. Diagnostic logs redact named credential fields and can include error text supplied by AutoScout24.
 
 == Screenshots ==
 

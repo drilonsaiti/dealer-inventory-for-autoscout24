@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Synchronization validates listing and warranty pages, reports failed writes and publishes the set of visible vehicles after a complete listing download.
+- Sync writes check lease ownership in the database statement, protecting vehicle rows and sync status during a takeover. Database migrations verify the required schema and retry failed steps.
+- Cached interactive lists refresh their make and model choices. Detail links preserve routing parameters, and pagination follows the page returned by the server.
+- REST rendering restores the visitor's locale, bounds input and page depth, and reuses up to 32 choice-count results per inventory generation.
+- Prices and integers use WordPress formatting when PHP intl is unavailable. Coding standards checks exclude release builds.
+
 ## [1.1.0]
 
 ### Added
