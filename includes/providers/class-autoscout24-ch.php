@@ -133,39 +133,20 @@ final class AutoScout24_CH implements Provider {
 	 * @return int|WP_Error
 	 */
 	public function fetch_listings( Connection $connection, string $language, callable $on_row ): int|WP_Error {
-		$page     = 0;
-		$received = 0;
-
-		do {
-			$response = $this->search( $connection, array(), $page, self::PAGE_SIZE, $language );
-			if ( is_wp_error( $response ) ) {
-				return $response;
-			}
-
-			$items = is_array( $response['content'] ?? null ) ? $response['content'] : array();
-			foreach ( $items as $index => $item ) {
-				if ( ! is_array( $item ) ) {
-					continue;
-				}
+		$ids = $this->download_pages(
+			$connection,
+			$language,
+			array(),
+			function ( array $item, int $position ) use ( $connection, $on_row ): bool {
 				$row = $this->normalize( $item, $connection );
 				if ( null === $row ) {
-					continue;
+					return false;
 				}
-				$on_row( $row, ( $page * self::PAGE_SIZE ) + $index );
-				++$received;
+				$on_row( $row, $position );
+				return true;
 			}
-
-			$last        = (bool) ( $response['last'] ?? true );
-			$total_pages = max( 1, (int) ( $response['totalPages'] ?? 1 ) );
-			++$page;
-		} while ( ! $last && $page < $total_pages && $page < self::MAX_PAGES );
-
-		// Stopped at the page cap: the list is incomplete, so nothing may be hidden as "missing".
-		if ( ! $last && $page < $total_pages ) {
-			return new WP_Error( 'dinv_too_many_pages', __( 'The stock is too large to download in one sync. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
-		}
-
-		return $received;
+		);
+		return is_wp_error( $ids ) ? $ids : count( $ids );
 	}
 
 	/**
@@ -176,28 +157,65 @@ final class AutoScout24_CH implements Provider {
 	 * @return int[]|WP_Error
 	 */
 	public function fetch_warranty_ids( Connection $connection, string $language ): array|WP_Error {
-		$ids  = array();
-		$page = 0;
+		return $this->download_pages( $connection, $language, array( 'hasWarrantyOnly' => true ) );
+	}
 
-		do {
-			$response = $this->search( $connection, array( 'hasWarrantyOnly' => true ), $page, self::PAGE_SIZE, $language );
-			if ( is_wp_error( $response ) ) {
-				return $response;
+	/**
+	 * Read one consistent snapshot, checking both pagination and unique row IDs.
+	 *
+	 * @param Connection    $connection Connection.
+	 * @param string        $language   Content language.
+	 * @param array         $query      Additional search criteria.
+	 * @param callable|null $visit      Optional listing consumer, false rejects the row.
+	 * @return int[]|WP_Error
+	 */
+	private function download_pages( Connection $connection, string $language, array $query, ?callable $visit = null ): array|WP_Error {
+		$seen           = array();
+		$expected_total = null;
+		$expected_pages = null;
+		for ( $page = 0; $page < self::MAX_PAGES; ++$page ) {
+			$data = $this->search( $connection, $query, $page, self::PAGE_SIZE, $language );
+			if ( is_wp_error( $data ) ) {
+				return $data;
 			}
-
-			foreach ( (array) ( $response['content'] ?? array() ) as $item ) {
-				$id = absint( $item['id'] ?? 0 );
-				if ( $id ) {
-					$ids[] = $id;
+			$total = $data['totalElements'] ?? null;
+			$pages = $data['totalPages'] ?? null;
+			$last  = $data['last'] ?? null;
+			if ( ! is_int( $total ) || 0 > $total || ! is_int( $pages ) || 0 > $pages || ! is_bool( $last )
+				|| ! is_array( $data['content'] ?? null ) || count( $data['content'] ) > self::PAGE_SIZE
+				|| ( 0 === $pages && 0 !== $total )
+				|| ( ! $last && empty( $data['content'] ) )
+				|| ( isset( $data['number'] ) && $page !== $data['number'] )
+				|| ( null !== $expected_total && ( $total !== $expected_total || $pages !== $expected_pages ) ) ) {
+				return self::invalid_snapshot();
+			}
+			$terminal_page = max( 1, $pages ) - 1;
+			$is_terminal   = $page === $terminal_page;
+			if ( $last !== $is_terminal ) {
+				return self::invalid_snapshot();
+			}
+			$expected_total = $total;
+			$expected_pages = $pages;
+			foreach ( $data['content'] as $item ) {
+				$id = is_array( $item ) ? ( $item['id'] ?? null ) : null;
+				if ( ! is_int( $id ) || $id < 1 || isset( $seen[ $id ] ) || count( $seen ) >= $total ) {
+					return self::invalid_snapshot();
 				}
+				if ( $visit && ! $visit( $item, count( $seen ) ) ) {
+					return self::invalid_snapshot();
+				}
+				$seen[ $id ] = true;
 			}
+			if ( $last ) {
+				return count( $seen ) === $total ? array_keys( $seen ) : self::invalid_snapshot();
+			}
+		}
+		return new WP_Error( 'dinv_too_many_pages', __( 'The stock is too large to download in one sync. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
+	}
 
-			$last        = ! empty( $response['last'] );
-			$total_pages = max( 1, (int) ( $response['totalPages'] ?? 1 ) );
-			++$page;
-		} while ( ! $last && $page < min( $total_pages, self::MAX_PAGES ) );
-
-		return array_values( array_unique( $ids ) );
+	/** Incomplete data must never authorize a visibility or warranty update. */
+	private static function invalid_snapshot(): WP_Error {
+		return new WP_Error( 'dinv_invalid_snapshot', __( 'AutoScout24 returned an incomplete or inconsistent inventory. Retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
 	}
 
 	/**
@@ -599,6 +617,10 @@ final class AutoScout24_CH implements Provider {
 		$data = '' !== $raw ? json_decode( $raw, true ) : array();
 
 		if ( $status >= 200 && $status < 300 ) {
+			// Associative decoding turns both an empty JSON object and a list into array().
+			if ( str_starts_with( $path, '/public/v1/listings/search?' ) && ! is_array( json_decode( $raw )->content ?? null ) ) {
+				return self::invalid_snapshot();
+			}
 			if ( '' === $raw ) {
 				return array( '_status' => $status );
 			}

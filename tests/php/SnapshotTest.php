@@ -84,6 +84,58 @@ final class SnapshotTest extends Test_Case {
 		return array( 'full flush' => array( 'insert', 1 ), 'final flush' => array( 'insert', 2 ), 'visibility update' => array( 'publish', 0 ) );
 	}
 
+	/** @dataProvider malformed_pages */
+	public function test_invalid_snapshot_preserves_stock( array $pages ): void {
+		$this->pages = $pages;
+		$this->assertWPError( Sync::run() );
+		$this->assertSame( 17, Sync::version() );
+		$this->assertSame( 3, Repository::count_active() );
+		foreach ( array( 1, 2, 3 ) as $id ) {
+			$this->assertNotNull( Repository::get_vehicle( $id ) );
+		}
+	}
+
+	public function malformed_pages(): array {
+		$valid = $this->page( array( 4 ), 1, 1, true );
+		$first = $this->page( range( 4, 23 ), 21, 2, false );
+		return array(
+			'empty object' => array( array( '{}' ) ),
+			'empty list' => array( array( '[]' ) ),
+			'empty 204' => array( array( 204 ) ),
+			'missing pagination' => array( array( array( 'content' => array() ) ) ),
+			'object content' => array( array( '{"content":{},"last":true,"totalPages":0,"totalElements":0}' ) ),
+			'string last' => array( array( array_merge( $valid, array( 'last' => 'true' ) ) ) ),
+			'string total' => array( array( array_merge( $valid, array( 'totalElements' => '1' ) ) ) ),
+			'string pages' => array( array( array_merge( $valid, array( 'totalPages' => '1' ) ) ) ),
+			'negative id' => array( array( $this->page( array( -4 ), 1, 1, true ) ) ),
+			'missing id' => array( array( array_merge( $valid, array( 'content' => array( array() ) ) ) ) ),
+			'scalar row' => array( array( array_merge( $valid, array( 'content' => array( 4 ) ) ) ) ),
+			'duplicate page ids' => array( array( $first, $this->page( array( 4 ), 21, 2, true ) ) ),
+			'truncated last page' => array( array( $first, $this->page( array(), 21, 2, true ) ) ),
+			'premature last' => array( array( array_merge( $first, array( 'last' => true ) ) ) ),
+			'missing last' => array( array( array_merge( $valid, array( 'last' => false ) ) ) ),
+			'changing total' => array( array( $first, $this->page( array( 24, 25 ), 22, 2, true ) ) ),
+		);
+	}
+
+	public function test_valid_empty_snapshot_can_hide_stock(): void {
+		$this->pages = array( $this->page( array(), 0, 0, true ) );
+		$result = Sync::run();
+		$this->assertIsArray( $result );
+		$this->assertSame( 3, $result['deactivated'] );
+		$this->assertSame( 0, Repository::count_active() );
+	}
+
+	public function test_bad_warranty_snapshot_keeps_previous_flags(): void {
+		Repository::set_warranty_flags( 'default', array( 1 ) );
+		$this->pages = array( $this->page( array( 1, 2, 3 ), 3, 1, true ) );
+		$this->warranty_pages = array( $this->page( array( 2 ), 2, 1, true ) );
+		$result = Sync::run();
+		$this->assertFalse( $result['warranty_refreshed'] );
+		$this->assertSame( 1, (int) Repository::get_vehicle( 1 )['has_warranty'] );
+		$this->assertSame( 0, (int) Repository::get_vehicle( 2 )['has_warranty'] );
+	}
+
 	public function test_empty_write_succeeds(): void {
 		$this->assertTrue( Repository::upsert_rows( array(), 'empty' ) );
 	}
