@@ -80,9 +80,27 @@ final class Rest {
 	public static function vehicles( WP_REST_Request $request ): WP_REST_Response {
 		$params = $request->get_query_params();
 
-		// Render in the visitor's language (multilingual sites pass the page locale).
-		$switched = self::switch_locale( (string) ( $params['dinv_locale'] ?? '' ) );
+		$locale = preg_replace( '/[^A-Za-z_]/', '', (string) ( $params['dinv_locale'] ?? '' ) );
+		if ( ! self::switch_locale( $locale ) ) {
+			return self::render_vehicles( $params );
+		}
 
+		$language = static fn() => I18n::two_letter( $locale );
+		add_filter( 'dinv_current_language', $language );
+		try {
+			return self::render_vehicles( $params );
+		} finally {
+			remove_filter( 'dinv_current_language', $language );
+			restore_previous_locale();
+		}
+	}
+
+	/**
+	 * Render the response in the current locale.
+	 *
+	 * @param array $params Query parameters.
+	 */
+	private static function render_vehicles( array $params ): WP_REST_Response {
 		// Settings of the instance (only groups the browser may send).
 		$atts = array();
 		foreach ( Schema::instance_fields() as $attr => $field ) {
@@ -120,13 +138,7 @@ final class Rest {
 			$data['choices'] = (object) array_map( static fn( $counts ) => (object) $counts, $inventory->choice_counts() );
 		}
 
-		$response = self::response( $data, (string) ( $params['v'] ?? '' ) === Sync::cache_version() );
-
-		if ( $switched ) {
-			restore_previous_locale();
-		}
-
-		return $response;
+		return self::response( $data, (string) ( $params['v'] ?? '' ) === Sync::cache_version() );
 	}
 
 	/**
@@ -136,14 +148,12 @@ final class Rest {
 	 * @return bool Whether the locale was switched.
 	 */
 	private static function switch_locale( string $locale ): bool {
-		$locale = preg_replace( '/[^A-Za-z_]/', '', $locale );
 		if ( '' === $locale || determine_locale() === $locale ) {
 			return false;
 		}
 		if ( 'en_US' !== $locale && ! in_array( $locale, get_available_languages(), true ) ) {
 			return false;
 		}
-		add_filter( 'dinv_current_language', static fn() => I18n::two_letter( $locale ) );
 		return switch_to_locale( $locale );
 	}
 

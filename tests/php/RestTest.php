@@ -27,6 +27,53 @@ class RestTest extends Test_Case {
 		return rest_get_server()->dispatch( $request );
 	}
 
+	/** @dataProvider render_outcomes */
+	public function test_vehicles_restores_locale_and_language( bool $throw ): void {
+		global $wp_locale_switcher;
+		$this->fixture();
+		$original = $wp_locale_switcher;
+		$languages = static fn() => array( 'fr_FR' );
+		$visitor = static fn() => 'it';
+		$seen = array();
+		$render = static function ( $args ) use ( $throw, &$seen ) {
+			$seen = array( determine_locale(), \DealerInventory\I18n::current_language() );
+			if ( $throw ) {
+				throw new \RuntimeException( 'Test template failure' );
+			}
+			return $args;
+		};
+		add_filter( 'get_available_languages', $languages );
+		$wp_locale_switcher = new \WP_Locale_Switcher();
+		$wp_locale_switcher->init();
+		add_filter( 'dinv_current_language', $visitor );
+		add_filter( 'dinv_template_args', $render );
+		$before = determine_locale();
+		try {
+			try {
+				$this->get( '/vehicles', array( 'dinv_locale' => 'fr_FR' ) );
+				$this->assertFalse( $throw );
+			} catch ( \RuntimeException $exception ) {
+				$this->assertTrue( $throw );
+				$this->assertSame( 'Test template failure', $exception->getMessage() );
+			}
+			$this->assertSame( array( 'fr_FR', 'fr' ), $seen );
+			$this->assertSame( $before, determine_locale() );
+			$this->assertSame( 'it', \DealerInventory\I18n::current_language() );
+		} finally {
+			remove_filter( 'dinv_template_args', $render );
+			remove_filter( 'dinv_current_language', $visitor );
+			restore_current_locale();
+			remove_filter( 'locale', array( $wp_locale_switcher, 'filter_locale' ) );
+			remove_filter( 'determine_locale', array( $wp_locale_switcher, 'filter_locale' ) );
+			$wp_locale_switcher = $original;
+			remove_filter( 'get_available_languages', $languages );
+		}
+	}
+
+	public function render_outcomes(): array {
+		return array( 'success' => array( false ), 'template exception' => array( true ) );
+	}
+
 	public function test_routes_are_public_and_read_only(): void {
 		$routes = rest_get_server()->get_routes( Rest::NAMESPACE );
 
