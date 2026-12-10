@@ -139,12 +139,19 @@ final class SnapshotTest extends Test_Case {
 	/** @dataProvider takeover_sites */
 	public function test_lost_worker_cannot_overwrite_successor( string $stage, int $size ): void {
 		$this->pages = array( $this->page( range( 1, $size ), $size, 1, true ) );
+		if ( 'detail' === $stage ) {
+			$options = get_option( Settings::OPTION );
+			$options['sync_details'] = true;
+			update_option( Settings::OPTION, $options );
+			Settings::reset_cache();
+		}
 		$successor = null;
 		$takeover = function ( $pre, $args, $url ) use ( $stage, &$successor ) {
 			$warranty = is_string( $args['body'] ) && str_contains( $args['body'], 'hasWarrantyOnly' );
 			$match = ( 'listings' === $stage && str_contains( $url, '/listings/search' ) && ! $warranty )
 				|| ( 'seller' === $stage && str_contains( $url, '/sellers/' ) )
-				|| ( 'warranty' === $stage && $warranty );
+				|| ( 'warranty' === $stage && $warranty )
+				|| ( 'detail' === $stage && str_contains( $url, '/public/v1/listings/' ) && ! str_contains( $url, '/search' ) );
 			if ( $match && null === $successor ) {
 				$lock = get_option( 'dinv_sync_lock' );
 				$lock['expires_at'] = time() - 1;
@@ -174,7 +181,7 @@ final class SnapshotTest extends Test_Case {
 	}
 
 	public function takeover_sites(): array {
-		return array( 'full flush' => array( 'listings', 20 ), 'final flush' => array( 'listings', 3 ), 'seller' => array( 'seller', 3 ), 'warranty' => array( 'warranty', 3 ) );
+		return array( 'full flush' => array( 'listings', 20 ), 'final flush' => array( 'listings', 3 ), 'seller' => array( 'seller', 3 ), 'warranty' => array( 'warranty', 3 ), 'detail' => array( 'detail', 3 ) );
 	}
 
 	/** @dataProvider fenced_writes */
@@ -289,6 +296,18 @@ final class SnapshotTest extends Test_Case {
 		update_option( 'dinv_sync_stats', array( 'version' => $previous ) );
 		$this->assertIsArray( Sync::run() );
 		$this->assertGreaterThan( $previous, Sync::version() );
+	}
+
+	public function test_complete_snapshot_publishes_new_and_returning_vehicles(): void {
+		Repository::deactivate_missing( 'default', 'sold' );
+		$this->pages = array( $this->page( array( 1, 4 ), 2, 1, true ) );
+		$result = Sync::run();
+		$this->assertIsArray( $result );
+		$this->assertSame( 2, $result['active'] );
+		$this->assertSame( 0, $result['deactivated'] );
+		$this->assertNotNull( Repository::get_vehicle( 1 ) );
+		$this->assertNull( Repository::get_vehicle( 2 ) );
+		$this->assertNotNull( Repository::get_vehicle( 4 ) );
 	}
 
 	public function test_empty_write_succeeds(): void {

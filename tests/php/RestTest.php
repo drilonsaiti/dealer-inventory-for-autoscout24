@@ -178,6 +178,23 @@ class RestTest extends Test_Case {
 		}
 	}
 
+	public function test_body_parameters_cannot_mask_an_invalid_query_value(): void {
+		$request = new \WP_REST_Request( 'GET', '/' . Rest::NAMESPACE . '/vehicles' );
+		$request->set_query_params( array( 'per_page' => array( 2 ) ) );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body( '{"per_page":2}' );
+		$this->assertSame( 400, rest_get_server()->dispatch( $request )->get_status() );
+	}
+
+	public function test_external_and_backslash_bases_cannot_change_the_link_origin(): void {
+		$this->fixture();
+		$bases = array( 'https://outside.invalid/cars/', '//outside.invalid/cars/', '/\\outside.invalid/cars/' );
+		foreach ( $bases as $base ) {
+			$data = $this->get( '/vehicles', array( 'link_to' => 'local', 'per_page' => '2', 'dinv_base' => $base ) )->get_data();
+			$this->assertStringNotContainsString( 'outside.invalid', $data['html'] . $data['pagination'] );
+		}
+	}
+
 	public function test_cache_headers_depend_on_version(): void {
 		$current = $this->get( '/vehicles', array( 'v' => Sync::cache_version() ) );
 		$stale   = $this->get( '/vehicles', array( 'v' => 'old' ) );
