@@ -267,10 +267,11 @@ final class Sync {
 	/**
 	 * Extend the lock while this process still owns it.
 	 *
-	 * @param string $token Lock token.
+	 * @param string   $token Lock token.
+	 * @param int|null $now   Renewal time, defaults to the current timestamp.
 	 * @return bool False when another run took the lock.
 	 */
-	private static function refresh_lock( string $token ): bool {
+	private static function refresh_lock( string $token, ?int $now = null ): bool {
 		wp_cache_delete( self::LOCK_OPTION, 'options' );
 		$existing = get_option( self::LOCK_OPTION, null );
 		if ( ! is_array( $existing ) || ! is_string( $existing['token'] ?? null ) || ! hash_equals( $existing['token'], $token ) ) {
@@ -278,7 +279,8 @@ final class Sync {
 		}
 
 		$updated_lock               = $existing;
-		$updated_lock['expires_at'] = time() + self::LOCK_TTL;
+		$updated_lock['expires_at'] = ( $now ?? time() ) + self::LOCK_TTL;
+		$updated_lock['revision']   = wp_generate_uuid4();
 
 		// Extend the lock only if the stored value is still the one we read.
 		// Another request may have taken over after the read above.

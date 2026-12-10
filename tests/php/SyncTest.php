@@ -14,6 +14,23 @@ use DealerInventory\Sync;
  */
 class SyncTest extends Test_Case {
 
+	public function test_repeated_renewals_at_the_same_time_succeed(): void {
+		$clock = 1700000000;
+		$token = 'same-second-owner';
+		$option = 'dinv_sync_lock';
+		$expires = $clock + 10 * MINUTE_IN_SECONDS;
+		update_option( $option, array( 'token' => $token, 'expires_at' => $expires ), false );
+		$refresh = new \ReflectionMethod( Sync::class, 'refresh_lock' );
+		try {
+			for ( $i = 0; $i < 3; ++$i ) {
+				$this->assertTrue( $refresh->invoke( null, $token, $clock ) );
+				$this->assertSame( $expires, get_option( $option )['expires_at'] );
+			}
+		} finally {
+			delete_option( $option );
+		}
+	}
+
 	public function test_lock_refresh_does_not_overwrite_a_concurrent_takeover(): void {
 		global $wpdb;
 
