@@ -136,6 +136,127 @@ final class SnapshotTest extends Test_Case {
 		$this->assertSame( 0, (int) Repository::get_vehicle( 2 )['has_warranty'] );
 	}
 
+	/** @dataProvider takeover_sites */
+	public function test_lost_worker_cannot_overwrite_successor( string $stage, int $size ): void {
+		$this->pages = array( $this->page( range( 1, $size ), $size, 1, true ) );
+		$successor = null;
+		$takeover = function ( $pre, $args, $url ) use ( $stage, &$successor ) {
+			$warranty = is_string( $args['body'] ) && str_contains( $args['body'], 'hasWarrantyOnly' );
+			$match = ( 'listings' === $stage && str_contains( $url, '/listings/search' ) && ! $warranty )
+				|| ( 'seller' === $stage && str_contains( $url, '/sellers/' ) )
+				|| ( 'warranty' === $stage && $warranty );
+			if ( $match && null === $successor ) {
+				$lock = get_option( 'dinv_sync_lock' );
+				$lock['expires_at'] = time() - 1;
+				update_option( 'dinv_sync_lock', $lock );
+				$successor = ( new \ReflectionMethod( Sync::class, 'acquire_lock' ) )->invoke( null );
+				$this->store( array( $this->vehicle( 1 ) ), 'successor' );
+				update_option( 'dinv_sync_stats', array( 'version' => 18, 'last_error' => '' ) );
+			}
+			return $pre;
+		};
+		$actions = did_action( 'dinv_inventory_synced' );
+		add_filter( 'pre_http_request', $takeover, 9, 3 );
+		try {
+			$result = Sync::run();
+			$this->assertIsString( $successor );
+			$this->assertSame( 'successor', Repository::get_vehicle( 1 )['sync_batch'] );
+			$this->assertWPError( $result );
+			$this->assertSame( 'dinv_sync_lock_lost', $result->get_error_code() );
+			$this->assertSame( array( 'version' => 18, 'last_error' => '' ), get_option( 'dinv_sync_stats' ) );
+			$this->assertSame( $actions, did_action( 'dinv_inventory_synced' ) );
+			$this->assertSame( $successor, get_option( 'dinv_sync_lock' )['token'] );
+			$this->assertNotNull( Repository::get_vehicle( 3 ) );
+		} finally {
+			remove_filter( 'pre_http_request', $takeover, 9 );
+			delete_option( 'dinv_sync_lock' );
+		}
+	}
+
+	public function takeover_sites(): array {
+		return array( 'full flush' => array( 'listings', 20 ), 'final flush' => array( 'listings', 3 ), 'seller' => array( 'seller', 3 ), 'warranty' => array( 'warranty', 3 ) );
+	}
+
+	/** @dataProvider fenced_writes */
+	public function test_takeover_at_the_database_write( string $stage, int $occurrence = 1 ): void {
+		global $wpdb;
+		$table = Repository::vehicles_table();
+		$this->pages = 'failure stats' === $stage ? array( '{}' ) : array( $this->page( range( 1, 20 ), 21, 2, false ), $this->page( array( 21 ), 21, 2, true ) );
+		$this->warranty_pages = array( $this->page( array( 1, 2 ), 2, 1, true ) );
+		$options = get_option( Settings::OPTION );
+		$options['sync_details'] = true;
+		update_option( Settings::OPTION, $options );
+		Settings::reset_cache();
+		update_option( 'dinv_seller_profile', array( 'name' => 'Before' ) );
+		update_option( 'dinv_connection_status', 'pending' );
+
+		$rows = static fn() => $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i ORDER BY external_id', $table ), ARRAY_A );
+		$before = null;
+		$successor = null;
+		$actions = did_action( 'dinv_inventory_synced' );
+		$takeover = function ( $sql ) use ( $table, $stage, &$occurrence, &$before, &$successor, $rows ) {
+			if ( null !== $successor || ! preg_match( '/^(INSERT|UPDATE)\s/i', $sql ) ) {
+				return $sql;
+			}
+			$query = str_replace( "\x60", '', $sql );
+			$match = match ( $stage ) {
+				'upsert' => str_starts_with( $query, "INSERT INTO $table " ),
+				'visibility' => str_starts_with( $query, "UPDATE $table " ) && str_contains( $query, 'SET status=' ),
+				'warranty reset', 'warranty set' => str_starts_with( $query, "UPDATE $table " ) && str_contains( $query, 'SET has_warranty=' . ( 'warranty set' === $stage ? '1' : '0' ) ),
+				'detail' => str_starts_with( $query, "UPDATE $table " ) && str_contains( $query, 'SET detail_json' ),
+				'seller' => str_contains( $query, "'dinv_seller_profile'" ),
+				'success stats', 'failure stats' => str_contains( $query, "'dinv_sync_stats'" ),
+				'status' => str_contains( $query, "'dinv_connection_status'" ),
+			};
+			if ( ! $match || 0 !== --$occurrence ) {
+				return $sql;
+			}
+
+			// wpdb has prepared A's write but has not sent it to the database.
+			$successor = 'acquiring';
+			$lock = get_option( 'dinv_sync_lock' );
+			$this->assertArrayHasKey( 'revision', $lock, 'A renewed before this write.' );
+			$lock['expires_at'] = time() - 1;
+			update_option( 'dinv_sync_lock', $lock );
+			$successor = ( new \ReflectionMethod( Sync::class, 'acquire_lock' ) )->invoke( null );
+			$this->assertIsString( $successor );
+			$this->store( array( $this->vehicle( 1 ), $this->vehicle( 90 ) ), 'successor' );
+			Repository::set_warranty_flags( 'default', array( 90 ) );
+			Repository::store_details( 'default', 1, array( 'description' => 'Successor details' ) );
+			update_option( 'dinv_seller_profile', array( 'name' => 'Successor' ) );
+			update_option( 'dinv_sync_stats', array( 'version' => 18 ) );
+			update_option( 'dinv_connection_status', 'successor' );
+			$before = $rows();
+			return $sql;
+		};
+		add_filter( 'query', $takeover );
+		try {
+			$result = Sync::run();
+			$this->assertNotNull( $before, 'Takeover reached the intended SQL statement.' );
+			$this->assertSame( $before, $rows(), 'The old worker changed vehicle rows after takeover.' );
+			$this->assertSame( array( 'name' => 'Successor' ), get_option( 'dinv_seller_profile' ) );
+			$this->assertSame( array( 'version' => 18 ), get_option( 'dinv_sync_stats' ) );
+			$this->assertSame( 'successor', get_option( 'dinv_connection_status' ) );
+			$this->assertSame( $actions, did_action( 'dinv_inventory_synced' ) );
+			$this->assertSame( $successor, get_option( 'dinv_sync_lock' )['token'] );
+			$this->assertWPError( $result );
+			$this->assertSame( 'dinv_sync_lock_lost', $result->get_error_code() );
+		} finally {
+			remove_filter( 'query', $takeover );
+			delete_option( 'dinv_sync_lock' );
+		}
+	}
+
+	public function fenced_writes(): array {
+		return array(
+			'full flush' => array( 'upsert' ), 'final flush' => array( 'upsert', 2 ),
+			'visibility' => array( 'visibility' ), 'warranty reset' => array( 'warranty reset' ),
+			'warranty set' => array( 'warranty set' ), 'detail' => array( 'detail' ),
+			'seller' => array( 'seller' ), 'success stats' => array( 'success stats' ),
+			'failure stats' => array( 'failure stats' ), 'connection status' => array( 'status' ),
+		);
+	}
+
 	public function test_empty_write_succeeds(): void {
 		$this->assertTrue( Repository::upsert_rows( array(), 'empty' ) );
 	}

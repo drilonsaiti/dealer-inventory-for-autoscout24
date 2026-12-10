@@ -14,6 +14,29 @@ use DealerInventory\Sync;
  */
 class SyncTest extends Test_Case {
 
+	public function test_concurrent_first_acquisition_keeps_the_first_owner(): void {
+		$winner = null;
+		$acquire = new \ReflectionMethod( Sync::class, 'acquire_lock' );
+		$racer = static function ( $sql ) use ( &$winner, $acquire ) {
+			if ( null === $winner && str_starts_with( $sql, 'INSERT' ) && str_contains( $sql, "'dinv_sync_lock'" ) ) {
+				$winner = 'acquiring';
+				$winner = $acquire->invoke( null );
+			}
+			return $sql;
+		};
+		add_filter( 'query', $racer );
+		try {
+			$loser = $acquire->invoke( null );
+			$this->assertIsString( $winner );
+			$this->assertSame( $winner, get_option( 'dinv_sync_lock' )['token'] );
+			$this->assertWPError( $loser );
+			$this->assertSame( 'dinv_sync_locked', $loser->get_error_code() );
+		} finally {
+			remove_filter( 'query', $racer );
+			delete_option( 'dinv_sync_lock' );
+		}
+	}
+
 	public function test_repeated_renewals_at_the_same_time_succeed(): void {
 		$clock = 1700000000;
 		$token = 'same-second-owner';
@@ -23,11 +46,48 @@ class SyncTest extends Test_Case {
 		$refresh = new \ReflectionMethod( Sync::class, 'refresh_lock' );
 		try {
 			for ( $i = 0; $i < 3; ++$i ) {
-				$this->assertTrue( $refresh->invoke( null, $token, $clock ) );
+				$this->assertInstanceOf( \DealerInventory\Sync_Lease::class, $refresh->invoke( null, $token, $clock ) );
 				$this->assertSame( $expires, get_option( $option )['expires_at'] );
 			}
 		} finally {
 			delete_option( $option );
+		}
+	}
+
+	public function test_expired_revision_cannot_write_even_before_a_successor_arrives(): void {
+		$token = 'expired-owner';
+		update_option( 'dinv_sync_lock', array( 'token' => $token, 'expires_at' => 1700000000 ), false );
+		$lease = ( new \ReflectionMethod( Sync::class, 'refresh_lock' ) )->invoke( null, $token, 1700000000 );
+		try {
+			$this->assertInstanceOf( \DealerInventory\Sync_Lease::class, $lease );
+			$this->expectException( \DealerInventory\Sync_Lock_Lost::class );
+			\DealerInventory\Repository::upsert_rows( array( $this->vehicle( 99 ) ), 'expired', true, $lease );
+		} finally {
+			$this->assertNull( \DealerInventory\Repository::get_vehicle( 99, false ) );
+			delete_option( 'dinv_sync_lock' );
+		}
+	}
+
+	public function test_release_does_not_delete_a_successor_acquired_after_read(): void {
+		global $wpdb;
+		$lock = 'dinv_sync_lock';
+		update_option( $lock, array( 'token' => 'old', 'expires_at' => time() + 600 ), false );
+		$raced = false;
+		$takeover = static function ( $sql ) use ( $wpdb, $lock, &$raced ) {
+			if ( ! $raced && str_starts_with( $sql, 'DELETE FROM' ) && str_contains( $sql, $lock ) ) {
+				$raced = true;
+				$wpdb->update( $wpdb->options, array( 'option_value' => maybe_serialize( array( 'token' => 'new', 'expires_at' => time() + 600 ) ) ), array( 'option_name' => $lock ) );
+			}
+			return $sql;
+		};
+		add_filter( 'query', $takeover );
+		try {
+			( new \ReflectionMethod( Sync::class, 'release_lock' ) )->invoke( null, 'old' );
+			$this->assertTrue( $raced );
+			$this->assertSame( 'new', get_option( $lock )['token'] ?? null );
+		} finally {
+			remove_filter( 'query', $takeover );
+			delete_option( $lock );
 		}
 	}
 

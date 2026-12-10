@@ -152,12 +152,13 @@ final class AutoScout24_CH implements Provider {
 	/**
 	 * Ids of listings with a warranty (one paged query for the whole stock).
 	 *
-	 * @param Connection $connection Connection.
-	 * @param string     $language   Content language.
+	 * @param Connection    $connection Connection.
+	 * @param string        $language   Content language.
+	 * @param callable|null $heartbeat Optional lease renewal between pages.
 	 * @return int[]|WP_Error
 	 */
-	public function fetch_warranty_ids( Connection $connection, string $language ): array|WP_Error {
-		return $this->download_pages( $connection, $language, array( 'hasWarrantyOnly' => true ) );
+	public function fetch_warranty_ids( Connection $connection, string $language, ?callable $heartbeat = null ): array|WP_Error {
+		return $this->download_pages( $connection, $language, array( 'hasWarrantyOnly' => true ), null, $heartbeat );
 	}
 
 	/**
@@ -167,13 +168,17 @@ final class AutoScout24_CH implements Provider {
 	 * @param string        $language   Content language.
 	 * @param array         $query      Additional search criteria.
 	 * @param callable|null $visit      Optional listing consumer, false rejects the row.
+	 * @param callable|null $heartbeat Optional lease renewal between pages.
 	 * @return int[]|WP_Error
 	 */
-	private function download_pages( Connection $connection, string $language, array $query, ?callable $visit = null ): array|WP_Error {
+	private function download_pages( Connection $connection, string $language, array $query, ?callable $visit = null, ?callable $heartbeat = null ): array|WP_Error {
 		$seen           = array();
 		$expected_total = null;
 		$expected_pages = null;
 		for ( $page = 0; $page < self::MAX_PAGES; ++$page ) {
+			if ( $heartbeat ) {
+				$heartbeat();
+			}
 			$data = $this->search( $connection, $query, $page, self::PAGE_SIZE, $language );
 			if ( is_wp_error( $data ) ) {
 				return $data;

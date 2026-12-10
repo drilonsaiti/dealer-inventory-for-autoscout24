@@ -236,17 +236,38 @@ final class Repository {
 	}
 
 	/**
+	 * Execute a prepared mutation. Sync writes read and lock the current
+	 * lease in this statement, including when wpdb retries a lost connection.
+	 *
+	 * @param string          $sql    Prepared SQL ending in a WHERE condition.
+	 * @param Sync_Lease|null $lease  Sync lease, when writing for a worker.
+	 * @param string          $suffix Fixed ON DUPLICATE KEY clause for inserts.
+	 * @return int|bool wpdb query result.
+	 */
+	private static function write( string $sql, ?Sync_Lease $lease, string $suffix = '' ): int|bool {
+		global $wpdb;
+		if ( $lease ) {
+			$sql .= ' AND ' . $lease->predicate();
+		}
+		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Callers prepare all identifiers and values. The suffix uses only FORMATS column names.
+		$result = $wpdb->query( $sql . $suffix );
+		$lease?->check_result( $result );
+		return $result;
+	}
+
+	/**
 	 * Insert or update normalized rows in one statement.
 	 *
 	 * Uses INSERT ... ON DUPLICATE KEY UPDATE on (connection_id, external_id),
 	 * so one API page costs one query instead of a SELECT plus a write per
 	 * vehicle. created_at is only written on first insert.
 	 *
-	 * @param array[] $rows  Normalized rows with source_order set.
-	 * @param string  $batch Sync batch id.
-	 * @param bool    $stage Keep current visibility until the complete batch is published.
+	 * @param array[]         $rows  Normalized rows with source_order set.
+	 * @param string          $batch Sync batch id.
+	 * @param bool            $stage Keep current visibility until the complete batch is published.
+	 * @param Sync_Lease|null $lease Current sync lease.
 	 */
-	public static function upsert_rows( array $rows, string $batch, bool $stage = false ): bool {
+	public static function upsert_rows( array $rows, string $batch, bool $stage = false, ?Sync_Lease $lease = null ): bool {
 		global $wpdb;
 
 		if ( ! $rows ) {
@@ -267,15 +288,16 @@ final class Repository {
 
 			$placeholders = array();
 			foreach ( $columns as $column ) {
-				$value = $row[ $column ] ?? null;
-				if ( null === $value ) {
-					$placeholders[] = 'NULL';
-					continue;
+				$value       = $row[ $column ] ?? null;
+				$placeholder = 'NULL';
+				if ( null !== $value ) {
+					$placeholder = self::FORMATS[ $column ];
+					$params[]    = $value;
 				}
-				$placeholders[] = self::FORMATS[ $column ];
-				$params[]       = $value;
+				// The first SELECT names the columns of the derived batch.
+				$placeholders[] = ! $tuples ? $placeholder . ' AS ' . $column : $placeholder;
 			}
-			$tuples[] = '(' . implode( ',', $placeholders ) . ')';
+			$tuples[] = 'SELECT ' . implode( ',', $placeholders );
 		}
 
 		$updates = array();
@@ -286,22 +308,20 @@ final class Repository {
 			$updates[] = "{$column}=VALUES({$column})";
 		}
 
-		$sql = 'INSERT INTO ' . self::vehicles_table() . ' (' . implode( ',', $columns ) . ') VALUES '
-			. implode( ',', $tuples )
-			. ' ON DUPLICATE KEY UPDATE ' . implode( ',', $updates );
-
-		// Built only from the FORMATS constant and placeholders; values are prepared.
-		return false !== $wpdb->query( $wpdb->prepare( $sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$sql = 'INSERT INTO ' . self::vehicles_table() . ' (' . implode( ',', $columns ) . ')'
+			. ' SELECT incoming.* FROM (' . implode( ' UNION ALL ', $tuples ) . ') AS incoming WHERE 1=1';
+		return false !== self::write( $wpdb->prepare( $sql, ...$params ), $lease, ' ON DUPLICATE KEY UPDATE ' . implode( ',', $updates ) );
 	}
 
 	/**
 	 * Publish the completed batch and hide missing vehicles in one statement.
 	 *
-	 * @param string $connection_id Connection id.
-	 * @param string $batch         Current sync batch id.
+	 * @param string          $connection_id Connection id.
+	 * @param string          $batch         Current sync batch id.
+	 * @param Sync_Lease|null $lease Current sync lease.
 	 * @return int|false Number hidden, or false on a database error.
 	 */
-	public static function deactivate_missing( string $connection_id, string $batch ): int|false {
+	public static function deactivate_missing( string $connection_id, string $batch, ?Sync_Lease $lease = null ): int|false {
 		global $wpdb;
 		$table   = self::vehicles_table();
 		$missing = $wpdb->get_var(
@@ -310,7 +330,7 @@ final class Repository {
 		if ( null === $missing ) {
 			return false;
 		}
-		$updated = $wpdb->query(
+		$updated = self::write(
 			$wpdb->prepare(
 				"UPDATE %i SET status=IF(sync_batch=%s,'active','inactive'), updated_at=%s
 				WHERE connection_id=%s AND ((status='active' AND sync_batch<>%s) OR (status='inactive' AND sync_batch=%s))",
@@ -320,7 +340,8 @@ final class Repository {
 				$connection_id,
 				$batch,
 				$batch
-			)
+			),
+			$lease
 		);
 		return false === $updated ? false : (int) $missing;
 	}
@@ -438,24 +459,26 @@ final class Repository {
 	/**
 	 * Replace warranty flags after a complete warranty query succeeded.
 	 *
-	 * @param string $connection_id Connection id.
-	 * @param int[]  $external_ids  Listings with a warranty.
+	 * @param string          $connection_id Connection id.
+	 * @param int[]           $external_ids  Listings with a warranty.
+	 * @param Sync_Lease|null $lease         Current sync lease.
 	 */
-	public static function set_warranty_flags( string $connection_id, array $external_ids ): void {
+	public static function set_warranty_flags( string $connection_id, array $external_ids, ?Sync_Lease $lease = null ): void {
 		global $wpdb;
 
 		$table = self::vehicles_table();
 		$ids   = array_values( array_filter( array_unique( array_map( 'absint', $external_ids ) ) ) );
 
-		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET has_warranty=0 WHERE connection_id=%s AND has_warranty=1', $table, $connection_id ) );
+		self::write( $wpdb->prepare( 'UPDATE %i SET has_warranty=0 WHERE connection_id=%s AND has_warranty=1', $table, $connection_id ), $lease );
 
 		foreach ( array_chunk( $ids, 200 ) as $chunk ) {
 			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
-			$wpdb->query(
+			self::write(
 				$wpdb->prepare(
 					"UPDATE %i SET has_warranty=1 WHERE connection_id=%s AND external_id IN ({$placeholders})", // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One %d per id.
 					...array_merge( array( $table, $connection_id ), $chunk )
-				)
+				),
+				$lease
 			);
 		}
 	}
@@ -728,24 +751,23 @@ final class Repository {
 	/**
 	 * Store normalized detail data (description, specs, equipment).
 	 *
-	 * @param string $connection_id Connection id.
-	 * @param int    $external_id   Listing id.
-	 * @param array  $detail        Normalized detail data.
+	 * @param string          $connection_id Connection id.
+	 * @param int             $external_id   Listing id.
+	 * @param array           $detail        Normalized detail data.
+	 * @param Sync_Lease|null $lease         Current sync lease.
 	 */
-	public static function store_details( string $connection_id, int $external_id, array $detail ): void {
+	public static function store_details( string $connection_id, int $external_id, array $detail, ?Sync_Lease $lease = null ): void {
 		global $wpdb;
-		$wpdb->update(
-			self::vehicles_table(),
-			array(
-				'detail_json'      => (string) wp_json_encode( $detail ),
-				'detail_synced_at' => current_time( 'mysql', true ),
+		self::write(
+			$wpdb->prepare(
+				'UPDATE %i SET detail_json=%s, detail_synced_at=%s WHERE connection_id=%s AND external_id=%d',
+				self::vehicles_table(),
+				(string) wp_json_encode( $detail ),
+				current_time( 'mysql', true ),
+				$connection_id,
+				$external_id
 			),
-			array(
-				'connection_id' => $connection_id,
-				'external_id'   => $external_id,
-			),
-			array( '%s', '%s' ),
-			array( '%s', '%d' )
+			$lease
 		);
 	}
 
