@@ -51,6 +51,7 @@ final class Sync {
 		$started  = microtime( true );
 		$batch    = gmdate( 'YmdHis' ) . '-' . wp_generate_password( 8, false, false );
 		$buffer   = array();
+		$write_ok = true;
 
 		update_option( 'dinv_last_sync_attempt', current_time( 'mysql', true ), false );
 		Logger::log( 'info', 'sync_started', $manual ? 'Manual sync started.' : 'Scheduled sync started.' );
@@ -59,21 +60,29 @@ final class Sync {
 			$received = $provider->fetch_listings(
 				$connection,
 				$language,
-				static function ( array $row, int $position ) use ( &$buffer, $batch, $lock_token ): void {
+				static function ( array $row, int $position ) use ( &$buffer, &$write_ok, $batch, $lock_token ): void {
+					if ( ! $write_ok ) {
+						return;
+					}
 					$row['source_order'] = max( 0, $position );
 					$buffer[]            = $row;
 					if ( count( $buffer ) >= self::WRITE_BUFFER ) {
-						Repository::upsert_rows( $buffer, $batch );
-						$buffer = array();
+						$write_ok = Repository::upsert_rows( $buffer, $batch, true );
+						$buffer   = array();
 						self::refresh_lock( $lock_token );
 					}
 				}
 			);
-			Repository::upsert_rows( $buffer, $batch );
 
 			if ( is_wp_error( $received ) ) {
 				self::store_failure( $received->get_error_message(), $started );
 				return $received;
+			}
+
+			if ( ! $write_ok || ! Repository::upsert_rows( $buffer, $batch, true ) ) {
+				$error = new WP_Error( 'dinv_sync_write_failed', __( 'A vehicle batch could not be saved. Check the database and retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
+				self::store_failure( $error->get_error_message(), $started );
+				return $error;
 			}
 
 			// A slow run whose lock was taken over must not hide the other run's vehicles.
@@ -85,8 +94,13 @@ final class Sync {
 
 			// Only a complete download may deactivate vehicles.
 			$deactivated = Repository::deactivate_missing( $connection->id, $batch );
-			$metadata    = self::refresh_metadata( $connection, $language );
-			$details     = self::refresh_details( $connection, $language );
+			if ( false === $deactivated ) {
+				$error = new WP_Error( 'dinv_sync_publish_failed', __( 'Inventory visibility could not be updated. Check the database and retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
+				self::store_failure( $error->get_error_message(), $started );
+				return $error;
+			}
+			$metadata = self::refresh_metadata( $connection, $language );
+			$details  = self::refresh_details( $connection, $language );
 
 			Repository::invalidate_public_cache();
 			Repository::warm_public_cache();

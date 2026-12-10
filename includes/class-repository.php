@@ -244,12 +244,13 @@ final class Repository {
 	 *
 	 * @param array[] $rows  Normalized rows with source_order set.
 	 * @param string  $batch Sync batch id.
+	 * @param bool    $stage Keep current visibility until the complete batch is published.
 	 */
-	public static function upsert_rows( array $rows, string $batch ): void {
+	public static function upsert_rows( array $rows, string $batch, bool $stage = false ): bool {
 		global $wpdb;
 
 		if ( ! $rows ) {
-			return;
+			return true;
 		}
 
 		$now     = current_time( 'mysql', true );
@@ -258,7 +259,7 @@ final class Repository {
 		$params  = array();
 
 		foreach ( $rows as $row ) {
-			$row['status']     = 'active';
+			$row['status']     = $stage ? 'inactive' : 'active';
 			$row['sync_batch'] = $batch;
 			$row['created_at'] = $now;
 			$row['updated_at'] = $now;
@@ -279,7 +280,7 @@ final class Repository {
 
 		$updates = array();
 		foreach ( $columns as $column ) {
-			if ( in_array( $column, array( 'connection_id', 'external_id', 'created_at' ), true ) ) {
+			if ( ( $stage && 'status' === $column ) || in_array( $column, array( 'connection_id', 'external_id', 'created_at' ), true ) ) {
 				continue;
 			}
 			$updates[] = "{$column}=VALUES({$column})";
@@ -290,27 +291,38 @@ final class Repository {
 			. ' ON DUPLICATE KEY UPDATE ' . implode( ',', $updates );
 
 		// Built only from the FORMATS constant and placeholders; values are prepared.
-		$wpdb->query( $wpdb->prepare( $sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
+		return false !== $wpdb->query( $wpdb->prepare( $sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
 	}
 
 	/**
-	 * Mark vehicles that were not part of the latest complete sync as inactive.
+	 * Publish the completed batch and hide missing vehicles in one statement.
 	 *
 	 * @param string $connection_id Connection id.
 	 * @param string $batch         Current sync batch id.
-	 * @return int Number of deactivated vehicles.
+	 * @return int|false Number hidden, or false on a database error.
 	 */
-	public static function deactivate_missing( string $connection_id, string $batch ): int {
+	public static function deactivate_missing( string $connection_id, string $batch ): int|false {
 		global $wpdb;
-		return (int) $wpdb->query(
+		$table   = self::vehicles_table();
+		$missing = $wpdb->get_var(
+			$wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE connection_id=%s AND status='active' AND sync_batch<>%s", $table, $connection_id, $batch )
+		);
+		if ( null === $missing ) {
+			return false;
+		}
+		$updated = $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE %i SET status='inactive', updated_at=%s WHERE connection_id=%s AND status='active' AND sync_batch<>%s",
-				self::vehicles_table(),
+				"UPDATE %i SET status=IF(sync_batch=%s,'active','inactive'), updated_at=%s
+				WHERE connection_id=%s AND ((status='active' AND sync_batch<>%s) OR (status='inactive' AND sync_batch=%s))",
+				$table,
+				$batch,
 				current_time( 'mysql', true ),
 				$connection_id,
+				$batch,
 				$batch
 			)
 		);
+		return false === $updated ? false : (int) $missing;
 	}
 
 	/**
