@@ -133,6 +133,11 @@ final class Rest {
 		);
 		if ( ! $items && $inventory->shows_make_control() ) {
 			$data['facets'] = $inventory->facets();
+			$tree_version   = Sync::cache_version();
+			if ( ( $params['dinv_tree_version'] ?? '' ) !== $tree_version ) {
+				$data['tree']        = Repository::make_tree();
+				$data['treeVersion'] = $tree_version;
+			}
 		}
 		if ( ! $items && $config['show_filters'] ) {
 			$data['choices'] = (object) array_map( static fn( $counts ) => (object) $counts, $inventory->choice_counts() );

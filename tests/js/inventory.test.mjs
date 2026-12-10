@@ -25,7 +25,7 @@ const VEHICLE = ( id ) => `<article class="dinv-vehicle dinv-card" data-vehicle-
  * @param {Object}  opts   Options: mobile (bool).
  */
 async function setup( name, opts = {} ) {
-	const html = fixture( name ).replace( /data-rendered="\d+"/, `data-rendered="${ Math.floor( Date.now() / 1000 ) }"` );
+	const html = fixture( name ).replace( /data-rendered="\d+"/, `data-rendered="${ Math.floor( Date.now() / 1000 ) - ( opts.stale ? 600 : 0 ) }"` );
 	const dom = new JSDOM( `<!doctype html><html lang="en"><body>${ html }</body></html>`, {
 		url: 'https://example.org/cars/',
 		runScripts: 'outside-only',
@@ -240,4 +240,26 @@ test( 'a clamped load-more request replaces the result page', async () => {
 	assert.deepEqual( calls.map( ( url ) => url.searchParams.get( 'dinv_part' ) ), [ 'items', null ] );
 	assert.equal( inventory.page, 1 );
 	assert.deepEqual( [ ...document.querySelectorAll( '[data-dinv-items] [data-vehicle-id]' ) ].map( ( el ) => el.dataset.vehicleId ), [ '1', '2' ] );
+} );
+
+test( 'an older cached page refreshes its make and model options', async () => {
+	const { document, calls, change, wait } = await setup( 'separate', {
+		stale: true,
+		response: ( url, body ) => url.pathname.endsWith( '/status' ) ? { version: 'next' } : {
+			...body,
+			tree: [ { value: 'newmake', label: 'New Make', models: [ { value: 'newmodel', label: 'New Model' } ] } ],
+			facets: { makes: { newmake: 2 }, models: { newmake: { newmodel: 2 } } },
+		},
+	} );
+	await wait( 550 );
+	const make = document.querySelector( '[data-dinv-make]' );
+	const model = document.querySelector( '[data-dinv-model]' );
+	assert.match( make.querySelector( '[value="newmake"]' )?.textContent || '', /New Make.*2/ );
+	change( make, 'newmake' );
+	await wait( 40 );
+	assert.match( model.querySelector( '[value="newmodel"]' )?.textContent || '', /New Model.*2/ );
+	change( model, 'newmodel' );
+	await wait( 40 );
+	assert.equal( calls.at( -1 ).searchParams.get( 'dinv_make' ), 'newmake' );
+	assert.equal( calls.at( -1 ).searchParams.get( 'dinv_model' ), 'newmodel' );
 } );

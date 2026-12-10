@@ -105,6 +105,7 @@ class RestTest extends Test_Case {
 		$this->assertSame( 2, substr_count( $data['html'], 'data-vehicle-id=' ) );
 		$this->assertStringContainsString( '/cars/?dinv_make=bmw&#038;dinv_page=2', $data['pagination'] );
 		$this->assertSame( 3, $data['facets']['makes']['bmw'] );
+		$this->assertSame( \DealerInventory\Repository::make_tree(), $data['tree'] ?? null );
 	}
 
 	public function test_local_links_keep_subdirectory_and_base_query(): void {
@@ -123,6 +124,7 @@ class RestTest extends Test_Case {
 		$this->assertStringNotContainsString( 'dinv-items', $data['html'] );
 		$this->assertSame( 2, substr_count( $data['html'], 'data-vehicle-id=' ) );
 		$this->assertArrayNotHasKey( 'facets', $data );
+		$this->assertArrayNotHasKey( 'tree', $data );
 	}
 
 	public function test_preset_filters_are_kept(): void {

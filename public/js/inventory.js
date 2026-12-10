@@ -583,6 +583,7 @@
 		this.backdrop = root.querySelector( '[data-dinv-drawer-backdrop]' );
 		this.config = parseJSON( root.dataset.config, {} );
 		this.version = root.dataset.version || '0';
+		this.treeVersion = this.version;
 		this.urlState = root.dataset.urlState !== '0';
 		this.paginationType = root.dataset.pagination || 'numbers';
 		this.presetSort = root.dataset.presetSort || '';
@@ -693,6 +694,9 @@
 		params.set( 'dinv_base', this.baseUrl() );
 		if ( this.root.dataset.locale ) {
 			params.set( 'dinv_locale', this.root.dataset.locale );
+		}
+		if ( this.makeModel && ! part ) {
+			params.set( 'dinv_tree_version', this.treeVersion );
 		}
 		params.set( 'v', this.version );
 		return params;
@@ -845,6 +849,10 @@
 			this.empty.hidden = Number( data.total ) !== 0;
 		}
 		if ( this.makeModel && data.facets ) {
+			if ( Array.isArray( data.tree ) ) {
+				this.makeModel.tree = data.tree;
+				this.treeVersion = data.treeVersion || this.version;
+			}
 			this.makeModel.update( data.facets );
 		}
 		if ( data.choices ) {
