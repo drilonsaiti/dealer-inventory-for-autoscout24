@@ -47,6 +47,13 @@ final class Repository {
 	private static ?array $cache = null;
 
 	/**
+	 * Inventory generation captured before rebuilding any parts.
+	 *
+	 * @var int|null
+	 */
+	private static ?int $cache_generation = null;
+
+	/**
 	 * The request copy has parts that are not stored yet.
 	 *
 	 * @var bool
@@ -873,8 +880,9 @@ final class Repository {
 	 * Clear cached filter metadata.
 	 */
 	public static function invalidate_public_cache(): void {
-		self::$cache       = array();
-		self::$cache_dirty = false;
+		self::$cache            = null;
+		self::$cache_generation = null;
+		self::$cache_dirty      = false;
 		delete_option( self::CACHE_OPTION );
 		foreach ( self::LEGACY_TRANSIENTS as $transient ) {
 			delete_transient( $transient );
@@ -911,9 +919,12 @@ final class Repository {
 	 * @return mixed Null when missing.
 	 */
 	private static function cache_get( string $part ) {
-		if ( null === self::$cache ) {
-			$stored      = get_option( self::CACHE_OPTION );
-			self::$cache = is_array( $stored ) ? $stored : array();
+		$generation = Sync::version();
+		if ( null === self::$cache || $generation !== self::$cache_generation ) {
+			$stored                 = get_option( self::CACHE_OPTION );
+			self::$cache_generation = $generation;
+			self::$cache_dirty      = false;
+			self::$cache            = ( $stored['generation'] ?? null ) === $generation && is_array( $stored['data'] ?? null ) ? $stored['data'] : array();
 		}
 		return self::$cache[ $part ] ?? null;
 	}
@@ -941,10 +952,42 @@ final class Repository {
 	 * Store rebuilt cache parts.
 	 */
 	public static function save_public_cache(): void {
-		if ( self::$cache_dirty && is_array( self::$cache ) ) {
-			update_option( self::CACHE_OPTION, self::$cache, false );
+		if ( ! self::$cache_dirty ) {
+			return;
 		}
 		self::$cache_dirty = false;
+		$stats             = get_option( 'dinv_sync_stats' );
+		$generation        = (int) ( $stats['version'] ?? 0 );
+		if ( self::$cache_generation !== $generation ) {
+			return;
+		}
+		$envelope = array(
+			'generation' => self::$cache_generation,
+			'data'       => self::$cache,
+		);
+		// A long-running request can retain stale alloptions. Check the persisted
+		// stats in the write itself so it cannot replace a newer warmed cache.
+		global $wpdb;
+		$wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO %i (option_name, option_value, autoload)
+				SELECT %s, %s, 'no' FROM DUAL
+				WHERE COALESCE((SELECT option_value FROM %i WHERE option_name=%s), '') = %s
+				ON DUPLICATE KEY UPDATE option_value=VALUES(option_value), autoload='no'",
+				$wpdb->options,
+				self::CACHE_OPTION,
+				maybe_serialize( $envelope ),
+				$wpdb->options,
+				'dinv_sync_stats',
+				false === $stats ? '' : maybe_serialize( $stats )
+			)
+		);
+		wp_cache_delete( self::CACHE_OPTION, 'options' );
+		$missing = wp_cache_get( 'notoptions', 'options' );
+		if ( isset( $missing[ self::CACHE_OPTION ] ) ) {
+			unset( $missing[ self::CACHE_OPTION ] );
+			wp_cache_set( 'notoptions', $missing, 'options' );
+		}
 	}
 
 	/**

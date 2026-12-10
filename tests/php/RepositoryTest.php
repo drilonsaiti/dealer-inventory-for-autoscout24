@@ -214,7 +214,9 @@ class RepositoryTest extends Test_Case {
 		$this->fixture();
 		Repository::warm_public_cache();
 
-		$cache = get_option( Repository::CACHE_OPTION );
+		$stored = get_option( Repository::CACHE_OPTION );
+		$this->assertSame( \DealerInventory\Sync::version(), $stored['generation'] );
+		$cache = $stored['data'];
 		$this->assertSame( 6, $cache['total'] );
 		$this->assertArrayHasKey( 'filter_options', $cache );
 		$this->assertArrayHasKey( 'make_model_rows', $cache );

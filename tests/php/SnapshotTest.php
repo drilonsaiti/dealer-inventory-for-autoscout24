@@ -257,6 +257,40 @@ final class SnapshotTest extends Test_Case {
 		);
 	}
 
+	public function test_delayed_cache_save_cannot_replace_the_warmed_generation(): void {
+		// Reader A builds the old state and has not run its shutdown save yet.
+		$this->assertSame( 3, Repository::active_total() );
+		$class = new \ReflectionClass( Repository::class );
+		$request = array_filter( $class->getStaticProperties(), static fn( $key ) => str_starts_with( $key, 'cache' ), ARRAY_FILTER_USE_KEY );
+		$old_stats = get_option( 'dinv_sync_stats' );
+		// The sync now publishes an empty snapshot and warms its cache.
+		$this->assertIsArray( Sync::run() );
+		$warm = get_option( Repository::CACHE_OPTION );
+		foreach ( $request as $key => $value ) {
+			$class->setStaticPropertyValue( $key, $value );
+		}
+		// An already-running request may still see its old alloptions snapshot.
+		$stale = static fn() => $old_stats;
+		add_filter( 'pre_option_dinv_sync_stats', $stale );
+		try {
+			Repository::save_public_cache();
+		} finally {
+			remove_filter( 'pre_option_dinv_sync_stats', $stale );
+		}
+		wp_cache_delete( Repository::CACHE_OPTION, 'options' );
+		$this->assertSame( $warm, get_option( Repository::CACHE_OPTION ) );
+		$this->assertSame( Sync::version(), $warm['generation'] );
+		$this->assertSame( 0, $warm['data']['total'] );
+		$this->assertSame( 0, Repository::active_total() );
+	}
+
+	public function test_sync_version_advances_even_in_the_same_second(): void {
+		$previous = time() + 5;
+		update_option( 'dinv_sync_stats', array( 'version' => $previous ) );
+		$this->assertIsArray( Sync::run() );
+		$this->assertGreaterThan( $previous, Sync::version() );
+	}
+
 	public function test_empty_write_succeeds(): void {
 		$this->assertTrue( Repository::upsert_rows( array(), 'empty' ) );
 	}

@@ -97,15 +97,13 @@ final class Sync {
 			$details  = self::refresh_details( $connection, $language, $lock_token );
 
 			self::require_lock( $lock_token );
-			Repository::invalidate_public_cache();
-			Repository::warm_public_cache();
 
 			$stats = array(
 				'last_success'       => current_time( 'mysql', true ),
-				'version'            => time(),
+				'version'            => max( time(), self::version() + 1 ),
 				'duration'           => round( microtime( true ) - $started, 3 ),
 				'received'           => $received,
-				'active'             => Repository::active_total(),
+				'active'             => Repository::count_active(),
 				'deactivated'        => $deactivated,
 				'warranty_refreshed' => $metadata['warranty_refreshed'],
 				'metadata_failures'  => $metadata['failures'],
@@ -113,7 +111,12 @@ final class Sync {
 				'last_error'         => '',
 			);
 			$lease = self::require_lock( $lock_token );
-			$lease->write_option( 'dinv_sync_stats', $stats, true );
+			if ( ! $lease->write_option( 'dinv_sync_stats', $stats, true ) ) {
+				Repository::invalidate_public_cache();
+				return new WP_Error( 'dinv_sync_stats_failed', __( 'Inventory was updated but its sync status could not be saved. Check the database and retry.', 'dealer-inventory-for-autoscout24' ) );
+			}
+			Repository::invalidate_public_cache();
+			Repository::warm_public_cache();
 			$lease->write_option( 'dinv_connection_status', 'connected', false );
 			Logger::log( 'info', 'sync_completed', 'Synchronization completed successfully.', $stats );
 
