@@ -757,7 +757,11 @@
 		var params = this.requestParams( page, options.append ? 'items' : '' );
 		return this.fetch( params, this.controller ? this.controller.signal : undefined )
 			.then( function ( data ) {
-				self.render( data, page, options );
+				var returnedPage = Math.max( 1, Number( data.page ) || page );
+				if ( options.append && returnedPage !== page ) {
+					return self.load( returnedPage, { push: options.push, quiet: options.quiet } );
+				}
+				self.render( data, returnedPage, options );
 				self.busy( false );
 			} )
 			.catch( function ( error ) {
@@ -855,7 +859,7 @@
 			this.announce( data );
 		}
 		if ( options.push !== false && ! options.quiet ) {
-			this.pushUrl( options.append ? 1 : page );
+			this.pushUrl( this.page );
 		}
 		if ( options.append && firstNew && options.focus ) {
 			var link = firstNew.querySelector( '.dinv-vehicle__link, .dinv-vehicle__cta' );

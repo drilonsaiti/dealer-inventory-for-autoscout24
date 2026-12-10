@@ -63,7 +63,7 @@ async function setup( name, opts = {} ) {
 				pagination: '',
 				facets: { makes: { bmw: 2 }, models: { bmw: { x5: 2 } } },
 			};
-		return { ok: true, status: 200, json: async () => body };
+		return { ok: true, status: 200, json: async () => opts.response ? opts.response( parsed, body ) : body };
 	};
 
 	window.eval( script );
@@ -219,4 +219,25 @@ test( 'range slider writes the number field and loads after a pause', async () =
 
 	const param = toInput.name.replace( /^dinv_side_/, 'dinv_' );
 	assert.equal( calls.at( -1 ).searchParams.get( param ), value );
+} );
+
+test( 'numbered history and state use the page actually returned', async () => {
+	const { window, document } = await setup( 'separate', {
+		response: ( url, body ) => ( { ...body, page: 2, totalPages: 2 } ),
+	} );
+	const inventory = document.querySelector( '.dinv-inventory' ).dinvInventory;
+	await inventory.load( 999 );
+	assert.equal( inventory.page, 2 );
+	assert.equal( new URL( window.location.href ).searchParams.get( 'dinv_main_page' ), '2' );
+} );
+
+test( 'a clamped load-more request replaces the result page', async () => {
+	const { document, calls } = await setup( 'searchable', {
+		response: ( url, body ) => ( { ...body, page: 1 } ),
+	} );
+	const inventory = document.querySelector( '.dinv-inventory' ).dinvInventory;
+	await inventory.load( 2, { append: true } );
+	assert.deepEqual( calls.map( ( url ) => url.searchParams.get( 'dinv_part' ) ), [ 'items', null ] );
+	assert.equal( inventory.page, 1 );
+	assert.deepEqual( [ ...document.querySelectorAll( '[data-dinv-items] [data-vehicle-id]' ) ].map( ( el ) => el.dataset.vehicleId ), [ '1', '2' ] );
 } );
