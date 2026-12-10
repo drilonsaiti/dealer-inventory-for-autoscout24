@@ -54,6 +54,9 @@ jobs:
           extensions: mysqli, intl
           tools: composer:v2, wp-cli
           coverage: none
+      - name: Verify formatting without intl
+        if: matrix.php == '8.1' && matrix.wp == '6.5'
+        run: php -n tests/php/fixtures/format-without-intl.php
       - name: Install dependencies
         run: |
           if [ "${{ matrix.wp }}" = "latest" ]; then WP_PHPUNIT="*"; else WP_PHPUNIT="${{ matrix.wp }}.*"; fi

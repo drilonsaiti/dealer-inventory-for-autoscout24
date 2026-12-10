@@ -41,7 +41,7 @@ final class Format {
 			return $filtered;
 		}
 
-		$formatter = self::formatter( \NumberFormatter::CURRENCY );
+		$formatter = class_exists( '\NumberFormatter' ) ? self::formatter( \NumberFormatter::CURRENCY ) : null;
 		if ( $formatter ) {
 			$formatted = $formatter->formatCurrency( $amount, $currency );
 			if ( is_string( $formatted ) && '' !== $formatted ) {
@@ -59,7 +59,7 @@ final class Format {
 	 * @param int $value Value.
 	 */
 	public static function integer( int $value ): string {
-		$formatter = self::formatter( \NumberFormatter::DECIMAL );
+		$formatter = class_exists( '\NumberFormatter' ) ? self::formatter( \NumberFormatter::DECIMAL ) : null;
 		if ( $formatter ) {
 			$formatted = $formatter->format( $value );
 			if ( is_string( $formatted ) && '' !== $formatted ) {
@@ -165,16 +165,12 @@ final class Format {
 	}
 
 	/**
-	 * Cached intl formatter for the current locale (null without intl).
+	 * Cached intl formatter for the current locale.
 	 *
 	 * @param int $style NumberFormatter style.
 	 */
-	private static function formatter( int $style ): ?\NumberFormatter {
+	private static function formatter( int $style ): \NumberFormatter {
 		static $formatters = array();
-
-		if ( ! class_exists( '\NumberFormatter' ) ) {
-			return null;
-		}
 
 		$key = determine_locale() . '|' . $style;
 		if ( ! array_key_exists( $key, $formatters ) ) {
