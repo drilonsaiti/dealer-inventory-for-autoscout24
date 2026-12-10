@@ -423,16 +423,26 @@ final class Repository {
 	 * @param string   $sort        Sort key.
 	 * @param bool     $need_total  Whether the total is needed.
 	 * @param int|null $known_total Total already known to the caller.
+	 * @param bool     $clamp_page Resolve out-of-range public pages before selecting rows.
 	 * @return array{items: array, total: int, page: int, per_page: int, total_pages: int}
 	 */
-	public static function search( array $filters, int $page, int $per_page, string $sort, bool $need_total = true, ?int $known_total = null ): array {
+	public static function search( array $filters, int $page, int $per_page, string $sort, bool $need_total = true, ?int $known_total = null, bool $clamp_page = false ): array {
 		global $wpdb;
 
 		$page     = max( 1, $page );
 		$per_page = max( 1, min( 48, $per_page ) );
-		$offset   = ( $page - 1 ) * $per_page;
 
 		list( $where_sql, $params ) = self::where_sql( $filters );
+
+		if ( $page > 1 && ( $clamp_page || $page > intdiv( PHP_INT_MAX, $per_page ) ) ) {
+			if ( null === $known_total ) {
+				$known_total = self::has_filters( $filters )
+					? self::matching_total( $where_sql, $params )
+					: self::active_total();
+			}
+			$page = min( $page, max( 1, (int) ceil( $known_total / $per_page ) ) );
+		}
+		$offset = ( $page - 1 ) * $per_page;
 
 		// ORDER BY comes from the SORTS whitelist; WHERE uses placeholders only.
 		$order = self::SORTS[ $sort ] ?? self::SORTS['newest'];
@@ -457,8 +467,7 @@ final class Repository {
 			// A short page is the last one: no COUNT query needed.
 			$total = $offset + count( $items );
 		} else {
-			$count_sql = 'SELECT COUNT(*) FROM ' . self::vehicles_table() . ' WHERE ' . $where_sql;
-			$total     = (int) $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- WHERE built from whitelisted columns and placeholders.
+			$total = self::matching_total( $where_sql, $params );
 		}
 
 		return array(
@@ -470,6 +479,18 @@ final class Repository {
 				? ( $total > 0 ? (int) ceil( $total / $per_page ) : 0 )
 				: ( $total > 0 ? 1 : 0 ),
 		);
+	}
+
+	/**
+	 * Count rows matching the same prepared predicates as the card query.
+	 *
+	 * @param string $where_sql WHERE clause produced by where_sql().
+	 * @param array  $params    Values for its placeholders.
+	 */
+	private static function matching_total( string $where_sql, array $params ): int {
+		global $wpdb;
+		$count_sql = 'SELECT COUNT(*) FROM ' . self::vehicles_table() . ' WHERE ' . $where_sql;
+		return (int) $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- WHERE built from whitelisted columns and placeholders.
 	}
 
 	/**
@@ -664,12 +685,17 @@ final class Repository {
 	 */
 	public static function choice_counts( array $filters, array $targets ): array {
 		global $wpdb;
+		ksort( $filters );
+		$targets = array_values( array_unique( array_intersect( $targets, array_keys( self::CHOICE_COLUMNS ) ) ) );
+		sort( $targets );
+		$key   = hash( 'sha256', (string) wp_json_encode( array( $filters, $targets ) ) );
+		$cache = self::cache_get( 'choice_counts' ) ?? array();
+		if ( isset( $cache[ $key ] ) ) {
+			return $cache[ $key ];
+		}
 		$counts = array();
 
 		foreach ( $targets as $target ) {
-			if ( ! isset( self::CHOICE_COLUMNS[ $target ] ) ) {
-				continue;
-			}
 			list( $column, $group ) = self::CHOICE_COLUMNS[ $target ];
 			$others                 = $filters;
 			unset( $others[ $target ] );
@@ -689,6 +715,8 @@ final class Repository {
 			}
 		}
 
+		$cache[ $key ] = $counts;
+		self::cache_set( 'choice_counts', array_slice( $cache, -32, null, true ) );
 		return $counts;
 	}
 
@@ -1071,7 +1099,7 @@ final class Repository {
 		foreach ( $numeric as $filter => $rule ) {
 			if ( isset( $filters[ $filter ] ) && '' !== (string) $filters[ $filter ] && is_numeric( $filters[ $filter ] ) ) {
 				$value = (float) $filters[ $filter ];
-				if ( $value >= 0 ) {
+				if ( is_finite( $value ) && $value >= 0 ) {
 					$clauses[] = $rule[0] . $rule[1] . '%f';
 					$params[]  = $value;
 				}

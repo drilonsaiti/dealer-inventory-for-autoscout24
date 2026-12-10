@@ -210,6 +210,21 @@ class RepositoryTest extends Test_Case {
 		$this->assertSame( 7, Repository::facets( array() )['total'] );
 	}
 
+	public function test_normalized_choice_cache_is_shared_and_bounded(): void {
+		$this->fixture();
+		$filters = array( 'make' => 'bmw', 'price_from' => 20000 );
+		$targets = array( 'fuel', 'condition' );
+		$before = Repository::choice_counts( $filters, $targets );
+		list( $after, $queries ) = $this->queries( static fn() => Repository::choice_counts( array_reverse( $filters, true ), array_reverse( $targets ) ) );
+		$this->assertEquals( $before, $after );
+		$this->assertSame( 0, $queries );
+		for ( $i = 0; $i < 35; ++$i ) {
+			Repository::choice_counts( array( 'price_from' => $i ), $targets );
+		}
+		Repository::save_public_cache();
+		$this->assertCount( 32, get_option( Repository::CACHE_OPTION )['data']['choice_counts'] );
+	}
+
 	public function test_public_cache_is_one_option_and_cleared_on_invalidation(): void {
 		$this->fixture();
 		Repository::warm_public_cache();

@@ -35,6 +35,7 @@ final class Rest {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( self::class, 'vehicles' ),
+				'args'                => self::vehicle_args(),
 				'permission_callback' => '__return_true',
 			)
 		);
@@ -67,6 +68,87 @@ final class Rest {
 	}
 
 	/**
+	 * Bound browser inputs using the same instance schema as the shortcode.
+	 */
+	private static function vehicle_args(): array {
+		$args = array(
+			'dinv_page'         => array(
+				'type'    => 'integer',
+				'minimum' => 1,
+				'maximum' => PHP_INT_MAX,
+			),
+			'dinv_part'         => array(
+				'type' => 'string',
+				'enum' => array( '', 'items' ),
+			),
+			'dinv_view'         => array(
+				'type' => 'string',
+				'enum' => array( '', 'grid', 'list' ),
+			),
+			'dinv_sort'         => array(
+				'type' => 'string',
+				'enum' => Repository::sort_keys(),
+			),
+			'dinv_locale'       => array(
+				'type'      => 'string',
+				'maxLength' => 32,
+			),
+			'dinv_base'         => array(
+				'type'      => 'string',
+				'maxLength' => 2048,
+			),
+			'v'                 => array(
+				'type'      => 'string',
+				'maxLength' => 64,
+			),
+			'dinv_tree_version' => array(
+				'type'      => 'string',
+				'maxLength' => 64,
+			),
+		);
+		foreach ( Schema::instance_fields() as $attr => $field ) {
+			if ( ! in_array( $field['group'], Shortcode::CLIENT_GROUPS, true ) ) {
+				continue;
+			}
+			$arg = array(
+				'type'      => 'string',
+				'maxLength' => $field['max_length'] ?? 2048,
+			);
+			switch ( $field['type'] ) {
+				case 'int':
+					$arg = array(
+						'type'    => 'integer',
+						'minimum' => $field['min'] ?? 0,
+						'maximum' => $field['max'] ?? PHP_INT_MAX,
+					);
+					break;
+				case 'number':
+					$arg = array(
+						'type'    => 'number',
+						'minimum' => 0,
+						'maximum' => PHP_INT_MAX,
+					);
+					break;
+				case 'enum':
+					$arg['enum'] = array_map( 'strval', array_keys( $field['options'] ) );
+					break;
+				case 'filter_value':
+					$arg['maxLength'] = 191;
+					break;
+			}
+			if ( 'version' === $attr ) {
+				$arg['maxLength'] = 80;
+			}
+			$args[ $attr ] = $arg;
+			if ( 'preset' === $field['group'] && ! in_array( $attr, array( 'instance', 'query' ), true ) ) {
+				$args[ 'dinv_' . $attr ] = $arg;
+			}
+		}
+		$args['dinv_per_page'] = $args['per_page'];
+		return $args;
+	}
+
+	/**
 	 * Filtered, sorted and paginated vehicles as rendered HTML, plus make /
 	 * model counts for the new filter state.
 	 *
@@ -80,13 +162,13 @@ final class Rest {
 	public static function vehicles( WP_REST_Request $request ): WP_REST_Response {
 		$params = $request->get_query_params();
 
-		$locale   = preg_replace( '/[^A-Za-z_]/', '', (string) ( $params['dinv_locale'] ?? '' ) );
+		$locale   = preg_replace( '/[^A-Za-z_]/', '', is_string( $params['dinv_locale'] ?? null ) ? $params['dinv_locale'] : '' );
 		$switched = self::switch_locale( $locale );
 		$language = static fn() => I18n::two_letter( $locale );
 		if ( $switched ) {
 			add_filter( 'dinv_current_language', $language );
 		}
-		$base     = Shortcode::sanitize_base_url( (string) wp_unslash( $params['dinv_base'] ?? '' ) );
+		$base     = Shortcode::sanitize_base_url( is_string( $params['dinv_base'] ?? null ) ? $params['dinv_base'] : '' );
 		$previous = Detail::set_context_base( $base );
 		try {
 			return self::render_vehicles( $params, $base );
@@ -143,7 +225,7 @@ final class Rest {
 			$data['choices'] = (object) array_map( static fn( $counts ) => (object) $counts, $inventory->choice_counts() );
 		}
 
-		return self::response( $data, (string) ( $params['v'] ?? '' ) === Sync::cache_version() );
+		return self::response( $data, ( $params['v'] ?? '' ) === Sync::cache_version() );
 	}
 
 	/**

@@ -142,7 +142,7 @@ final class Shortcode {
 			$value = wp_unslash( (string) $source[ $key ] );
 
 			if ( str_ends_with( $target, '_from' ) || str_ends_with( $target, '_to' ) ) {
-				if ( is_numeric( $value ) && (float) $value >= 0 ) {
+				if ( is_numeric( $value ) && is_finite( (float) $value ) && (float) $value >= 0 ) {
 					$out[ $target ] = (float) $value;
 				}
 			} elseif ( 'has_warranty' === $target ) {

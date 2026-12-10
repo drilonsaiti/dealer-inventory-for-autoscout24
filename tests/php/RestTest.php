@@ -143,6 +143,41 @@ class RestTest extends Test_Case {
 		$this->assertStringNotContainsString( 'evil.example', $data['pagination'] );
 	}
 
+	/** @dataProvider invalid_public_params */
+	public function test_rejects_invalid_public_query_scalar( string $key, $value ): void {
+		$response = $this->get( '/vehicles', array( $key => $value ) );
+		$this->assertSame( 400, $response->get_status() );
+	}
+
+	public function invalid_public_params(): array {
+		return array(
+			array( 'dinv_locale', array( 'fr_FR' ) ), array( 'dinv_base', array( '/cars/' ) ),
+			array( 'v', array( 'version' ) ), array( 'filters', array( 'price' ) ),
+			array( 'dinv_version', str_repeat( 'a', 81 ) ), array( 'query', str_repeat( 'a', 2049 ) ),
+			array( 'dinv_view', 'unknown' ), array( 'per_page', '49' ), array( 'dinv_per_page', '49' ),
+			array( 'dinv_price_to', '1e999' ), array( 'price_to', '1e999' ),
+		);
+	}
+
+	public function test_deep_page_is_clamped_before_querying_rows(): void {
+		$this->fixture();
+		$offsets = array();
+		$observe = static function ( $sql ) use ( &$offsets ) {
+			if ( preg_match( '/LIMIT \d+ OFFSET (\d+)/i', $sql, $match ) ) {
+				$offsets[] = (int) $match[1];
+			}
+			return $sql;
+		};
+		add_filter( 'query', $observe );
+		try {
+			$data = $this->get( '/vehicles', array( 'dinv_page' => '19999', 'dinv_make' => 'bmw', 'per_page' => '2' ) )->get_data();
+			$this->assertSame( 2, $data['page'] );
+			$this->assertSame( array( 2 ), $offsets );
+		} finally {
+			remove_filter( 'query', $observe );
+		}
+	}
+
 	public function test_cache_headers_depend_on_version(): void {
 		$current = $this->get( '/vehicles', array( 'v' => Sync::cache_version() ) );
 		$stale   = $this->get( '/vehicles', array( 'v' => 'old' ) );

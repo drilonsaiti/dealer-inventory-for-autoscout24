@@ -165,7 +165,7 @@ final class Schema {
 				if ( '' === $value || null === $value ) {
 					return '';
 				}
-				return is_numeric( $value ) && (float) $value >= 0 ? (float) $value : '';
+				return is_numeric( $value ) && is_finite( (float) $value ) && (float) $value >= 0 ? (float) $value : '';
 
 			case 'enum':
 				// Exact match first: some options are case-sensitive or contain "/" or "." (currencies, date formats).

@@ -170,10 +170,7 @@ final class Inventory {
 			$known_total = (int) $this->facets()['total'];
 		}
 
-		$this->results = Repository::search( $this->filters, $page, $per_page, $this->sort, $need_total, $known_total );
-		if ( $page > 1 && $this->results['total_pages'] > 0 && $page > $this->results['total_pages'] ) {
-			$this->results = Repository::search( $this->filters, $this->results['total_pages'], $per_page, $this->sort, $need_total, $known_total );
-		}
+		$this->results = Repository::search( $this->filters, $page, $per_page, $this->sort, $need_total, $known_total, true );
 
 		$this->renderer = new Renderer( $config );
 		if ( '' !== $base_url ) {
