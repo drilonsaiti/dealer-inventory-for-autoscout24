@@ -154,7 +154,7 @@ final class Repository {
 	/**
 	 * Create or update both plugin tables (dbDelta is idempotent).
 	 */
-	public static function create_tables(): void {
+	public static function create_tables(): bool {
 		global $wpdb;
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
@@ -162,8 +162,7 @@ final class Repository {
 		$vehicles = self::vehicles_table();
 		$logs     = Logger::table();
 
-		dbDelta(
-			"CREATE TABLE {$vehicles} (
+		$vehicle_sql = "CREATE TABLE {$vehicles} (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			connection_id VARCHAR(40) NOT NULL DEFAULT 'default',
 			external_id BIGINT UNSIGNED NOT NULL,
@@ -217,11 +216,9 @@ final class Repository {
 			KEY fuel (fuel_type),
 			KEY body_type (body_type),
 			KEY created (created_at)
-		) {$charset};"
-		);
+		) {$charset};";
 
-		dbDelta(
-			"CREATE TABLE {$logs} (
+		$log_sql = "CREATE TABLE {$logs} (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			level VARCHAR(20) NOT NULL,
 			event VARCHAR(80) NOT NULL,
@@ -231,8 +228,29 @@ final class Repository {
 			PRIMARY KEY  (id),
 			KEY created_at (created_at),
 			KEY event (event)
-		) {$charset};"
+		) {$charset};";
+
+		// dbDelta reports planned changes even when a statement failed. Inspect the real schema.
+		$vehicle_columns = array_merge( array_keys( self::FORMATS ), array( 'id', 'has_warranty', 'detail_json', 'equipment_json', 'detail_synced_at' ) );
+		$schemas         = array(
+			$logs     => array( $log_sql, array( 'id', 'level', 'event', 'message', 'context', 'created_at' ), array( 'PRIMARY', 'created_at', 'event' ) ),
+			$vehicles => array( $vehicle_sql, $vehicle_columns, array( 'PRIMARY', 'connection_external', 'connection_status', 'make_model', 'price', 'mileage', 'reg_year', 'fuel', 'body_type', 'created' ) ),
 		);
+		foreach ( $schemas as $table => list( $sql, $columns, $indexes ) ) {
+			dbDelta( $sql );
+			if ( '' !== $wpdb->last_error ) {
+				return false;
+			}
+			$actual = $wpdb->get_col( $wpdb->prepare( 'SHOW COLUMNS FROM %i', $table ) );
+			if ( array_diff( $columns, $actual ) ) {
+				return false;
+			}
+			$keys = $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 );
+			if ( array_diff( $indexes, $keys ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

@@ -25,6 +25,50 @@ class MigrationTest extends Test_Case {
 		delete_transient( 'dinv_migrating' );
 	}
 
+	/** @dataProvider ddl_faults */
+	public function test_failed_ddl_retries_without_advancing( bool $alter ): void {
+		global $wpdb;
+		$prefix = $wpdb->prefix;
+		$wpdb->prefix .= 'dinv_migration_test_';
+		$table = \DealerInventory\Repository::vehicles_table();
+		$logs = \DealerInventory\Logger::table();
+		$old = $wpdb->suppress_errors();
+		$verb = $alter ? 'ALTER TABLE' : 'CREATE TABLE';
+		$failed = false;
+		$fault = static function ( $sql ) use ( $verb, $table, &$failed ) {
+			if ( str_starts_with( str_replace( 'CREATE TEMPORARY TABLE', 'CREATE TABLE', $sql ), $verb ) && str_contains( $sql, $table ) ) {
+				$failed = true;
+				return 'SELECT dinv_test_missing_column';
+			}
+			return $sql;
+		};
+		try {
+			if ( $alter ) {
+				\DealerInventory\Repository::create_tables();
+				$wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP COLUMN teaser', $table ) );
+			}
+			update_option( Migrations::OPTION, 0 );
+			add_filter( 'query', $fault );
+			Migrations::maybe_run();
+			remove_filter( 'query', $fault );
+			$this->assertTrue( $failed );
+			$this->assertSame( 0, (int) get_option( Migrations::OPTION ) );
+			$this->assertFalse( get_transient( 'dinv_migrating' ) );
+			Migrations::maybe_run();
+			$this->assertSame( Migrations::VERSION, (int) get_option( Migrations::OPTION ) );
+			$this->assertContains( 'teaser', $wpdb->get_col( $wpdb->prepare( 'SHOW COLUMNS FROM %i', $table ) ) );
+		} finally {
+			remove_filter( 'query', $fault );
+			$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i, %i', $table, $logs ) );
+			$wpdb->prefix = $prefix;
+			$wpdb->suppress_errors( $old );
+		}
+	}
+
+	public function ddl_faults(): array {
+		return array( 'create' => array( false ), 'alter' => array( true ) );
+	}
+
 	public function test_version_one_settings_are_mapped(): void {
 		update_option(
 			Settings::OPTION,
