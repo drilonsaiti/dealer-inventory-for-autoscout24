@@ -162,10 +162,7 @@ final class Schema {
 				return $value;
 
 			case 'number':
-				if ( '' === $value || null === $value ) {
-					return '';
-				}
-				return is_numeric( $value ) && is_finite( (float) $value ) && (float) $value >= 0 ? (float) $value : '';
+				return self::filter_number( $value ) ?? '';
 
 			case 'enum':
 				// Exact match first: some options are case-sensitive or contain "/" or "." (currencies, date formats).
@@ -232,6 +229,21 @@ final class Schema {
 				}
 				return $value;
 		}
+	}
+
+	/**
+	 * Number for a price, year, mileage or power filter; null when invalid.
+	 *
+	 * "1e309" is numeric but becomes INF, which is not valid SQL.
+	 *
+	 * @param mixed $value Raw value.
+	 */
+	public static function filter_number( $value ): ?float {
+		if ( ! is_numeric( $value ) ) {
+			return null;
+		}
+		$number = (float) $value;
+		return $number >= 0 && $number <= 999999999 ? $number : null;
 	}
 
 	/**

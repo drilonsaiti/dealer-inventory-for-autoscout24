@@ -30,6 +30,13 @@ final class Settings {
 	private static ?array $runtime_cache = null;
 
 	/**
+	 * The last save() received a secret that could not be encrypted.
+	 *
+	 * @var bool
+	 */
+	private static bool $secret_rejected = false;
+
+	/**
 	 * All site-wide settings.
 	 *
 	 * @return array<string, mixed>
@@ -77,7 +84,8 @@ final class Settings {
 	 * @return array<string, mixed> New settings.
 	 */
 	public static function save( array $input ): array {
-		$new = self::all();
+		$new                   = self::all();
+		self::$secret_rejected = false;
 
 		foreach ( $input as $key => $raw ) {
 			$field = Schema::field( (string) $key );
@@ -98,6 +106,8 @@ final class Settings {
 				$encrypted = Crypto::encrypt( $secret );
 				if ( '' !== $encrypted ) {
 					$new[ $key ] = $encrypted;
+				} else {
+					self::$secret_rejected = true;
 				}
 				continue;
 			}
@@ -106,6 +116,22 @@ final class Settings {
 		}
 
 		return self::replace( $new );
+	}
+
+	/**
+	 * Whether the last save() could not store the secret (no OpenSSL).
+	 */
+	public static function secret_rejected(): bool {
+		return self::$secret_rejected;
+	}
+
+	/**
+	 * Delete the stored API secret.
+	 */
+	public static function forget_secret(): void {
+		$settings                  = self::all();
+		$settings['client_secret'] = '';
+		self::replace( $settings );
 	}
 
 	/**

@@ -20,6 +20,7 @@ final class Sync {
 
 	public const HOOK = 'dinv_sync_event';
 
+	private const LOCK_OPTION  = 'dinv_sync_lock';
 	private const LOCK_TTL     = 10 * MINUTE_IN_SECONDS;
 	private const WRITE_BUFFER = 20;
 
@@ -50,74 +51,77 @@ final class Sync {
 		$started  = microtime( true );
 		$batch    = gmdate( 'YmdHis' ) . '-' . wp_generate_password( 8, false, false );
 		$buffer   = array();
-		$write_ok = true;
+		$stored   = true;
+
+		update_option( 'dinv_last_sync_attempt', current_time( 'mysql', true ), false );
+		Logger::log( 'info', 'sync_started', $manual ? 'Manual sync started.' : 'Scheduled sync started.' );
 
 		try {
-			$lease = self::require_lock( $lock_token );
-			$lease->write_option( 'dinv_last_sync_attempt', current_time( 'mysql', true ), false );
-			Logger::log( 'info', 'sync_started', $manual ? 'Manual sync started.' : 'Scheduled sync started.' );
-
 			$received = $provider->fetch_listings(
 				$connection,
 				$language,
-				static function ( array $row, int $position ) use ( &$buffer, &$write_ok, $batch, $lock_token ): void {
-					if ( ! $write_ok ) {
-						return;
-					}
+				static function ( array $row, int $position ) use ( &$buffer, &$stored, $batch, $lock_token ): void {
 					$row['source_order'] = max( 0, $position );
 					$buffer[]            = $row;
 					if ( count( $buffer ) >= self::WRITE_BUFFER ) {
-						$lease    = self::require_lock( $lock_token );
-						$write_ok = Repository::upsert_rows( $buffer, $batch, true, $lease );
-						$buffer   = array();
+						$stored = Repository::upsert_rows( $buffer, $batch ) && $stored;
+						$buffer = array();
+						self::refresh_lock( $lock_token );
 					}
 				}
 			);
+			$stored   = Repository::upsert_rows( $buffer, $batch ) && $stored;
 
-			$lease = self::require_lock( $lock_token );
 			if ( is_wp_error( $received ) ) {
-				self::store_failure( $received->get_error_message(), $started, $lease );
+				self::store_failure( $received->get_error_message(), $started );
 				return $received;
 			}
 
-			if ( ! $write_ok || ! Repository::upsert_rows( $buffer, $batch, true, $lease ) ) {
-				$error = new WP_Error( 'dinv_sync_write_failed', __( 'A vehicle batch could not be saved. Check the database and retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
-				self::store_failure( $error->get_error_message(), $started, $lease );
+			// Rows that were not written still carry the old batch id and would be hidden as "sold".
+			if ( ! $stored ) {
+				$error = new WP_Error( 'dinv_sync_write_failed', __( 'The vehicles could not be saved in the database. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
+				self::store_failure( $error->get_error_message(), $started );
 				return $error;
 			}
 
-			$lease       = self::require_lock( $lock_token );
-			$deactivated = Repository::deactivate_missing( $connection->id, $batch, $lease );
-			if ( false === $deactivated ) {
-				$error = new WP_Error( 'dinv_sync_publish_failed', __( 'Inventory visibility could not be updated. Check the database and retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
-				self::store_failure( $error->get_error_message(), $started, $lease );
+			// A slow run whose lock was taken over must not hide the other run's vehicles.
+			if ( ! self::refresh_lock( $lock_token ) ) {
+				$error = new WP_Error( 'dinv_sync_lock_lost', __( 'Another synchronization took over. This run stopped without hiding vehicles.', 'dealer-inventory-for-autoscout24' ) );
+				self::store_failure( $error->get_error_message(), $started );
 				return $error;
 			}
-			$metadata = self::refresh_metadata( $connection, $language, $lock_token );
-			$details  = self::refresh_details( $connection, $language, $lock_token );
 
-			self::require_lock( $lock_token );
+			// Only a complete download may deactivate vehicles.
+			$deactivated = Repository::deactivate_missing( $connection->id, $batch );
+			$metadata    = self::refresh_metadata( $connection, $language );
+
+			Repository::prune_inactive( $connection->id );
+			Repository::invalidate_public_cache();
+			Repository::warm_public_cache();
 
 			$stats = array(
 				'last_success'       => current_time( 'mysql', true ),
-				'version'            => max( time(), self::version() + 1 ),
+				'version'            => time(),
 				'duration'           => round( microtime( true ) - $started, 3 ),
 				'received'           => $received,
-				'active'             => Repository::count_active(),
+				'active'             => Repository::active_total(),
 				'deactivated'        => $deactivated,
 				'warranty_refreshed' => $metadata['warranty_refreshed'],
 				'metadata_failures'  => $metadata['failures'],
-				'details_updated'    => $details,
+				'details_updated'    => 0,
 				'last_error'         => '',
 			);
-			$lease = self::require_lock( $lock_token );
-			if ( ! $lease->write_option( 'dinv_sync_stats', $stats, true ) ) {
-				Repository::invalidate_public_cache();
-				return new WP_Error( 'dinv_sync_stats_failed', __( 'Inventory was updated but its sync status could not be saved. Check the database and retry.', 'dealer-inventory-for-autoscout24' ) );
+			update_option( 'dinv_sync_stats', $stats, true );
+			update_option( 'dinv_connection_status', 'connected', false );
+
+			// The vehicle list is stored and published at this point. Details can take
+			// minutes, so a host that stops the process here does not undo the sync.
+			$details = self::refresh_details( $connection, $language, $lock_token );
+			if ( $details > 0 ) {
+				$stats['details_updated'] = $details;
+				$stats['duration']        = round( microtime( true ) - $started, 3 );
+				update_option( 'dinv_sync_stats', $stats, true );
 			}
-			Repository::invalidate_public_cache();
-			Repository::warm_public_cache();
-			$lease->write_option( 'dinv_connection_status', 'connected', false );
 			Logger::log( 'info', 'sync_completed', 'Synchronization completed successfully.', $stats );
 
 			/**
@@ -128,8 +132,6 @@ final class Sync {
 			do_action( 'dinv_inventory_synced', $stats );
 
 			return $stats;
-		} catch ( Sync_Lock_Lost $error ) {
-			return new WP_Error( 'dinv_sync_lock_lost', __( 'Another synchronization took over. This run has stopped.', 'dealer-inventory-for-autoscout24' ) );
 		} finally {
 			self::release_lock( $lock_token );
 		}
@@ -149,7 +151,9 @@ final class Sync {
 	 * response never shows results rendered with old settings.
 	 */
 	public static function cache_version(): string {
-		$hash = substr( md5( (string) wp_json_encode( Settings::all() ) . DINV_VERSION ), 0, 8 );
+		// This value is public, so it is never derived from the credentials.
+		$settings = array_diff_key( Settings::all(), array_flip( array( 'client_id', 'client_secret' ) ) );
+		$hash     = substr( md5( (string) wp_json_encode( $settings ) . DINV_VERSION ), 0, 8 );
 		return self::version() . '-' . $hash;
 	}
 
@@ -158,24 +162,21 @@ final class Sync {
 	 *
 	 * @param Connection $connection Connection.
 	 * @param string     $language   Content language.
-	 * @param string     $lock_token Sync owner token.
 	 * @return array{warranty_refreshed: bool, failures: int}
 	 */
-	private static function refresh_metadata( Connection $connection, string $language, string $lock_token ): array {
+	private static function refresh_metadata( Connection $connection, string $language ): array {
 		$provider = $connection->provider();
 		$result   = array(
 			'warranty_refreshed' => false,
 			'failures'           => 0,
 		);
 
-		self::require_lock( $lock_token );
 		$seller = $provider->fetch_seller( $connection );
-		$lease  = self::require_lock( $lock_token );
 		if ( is_wp_error( $seller ) ) {
 			++$result['failures'];
 			Logger::log( 'warning', 'seller_refresh_failed', 'Seller profile refresh failed.', array( 'error_code' => $seller->get_error_code() ) );
-		} else {
-			$lease->write_option( 'dinv_seller_profile', $seller, true );
+		} elseif ( $seller ) {
+			update_option( 'dinv_seller_profile', $seller, true );
 		}
 
 		if ( ! in_array( 'warranty', $provider->features(), true ) || ! Settings::get( 'sync_warranty', true ) ) {
@@ -183,14 +184,12 @@ final class Sync {
 		}
 
 		// One paged query for the whole stock, not one request per vehicle.
-		$heartbeat    = static fn() => self::require_lock( $lock_token );
-		$warranty_ids = $provider->fetch_warranty_ids( $connection, $language, $heartbeat );
-		$lease        = self::require_lock( $lock_token );
+		$warranty_ids = $provider->fetch_warranty_ids( $connection, $language );
 		if ( is_wp_error( $warranty_ids ) ) {
 			++$result['failures'];
 			Logger::log( 'warning', 'warranty_refresh_failed', 'Warranty data refresh failed; previous flags were kept.', array( 'error_code' => $warranty_ids->get_error_code() ) );
 		} else {
-			Repository::set_warranty_flags( $connection->id, $warranty_ids, $lease );
+			Repository::set_warranty_flags( $connection->id, $warranty_ids );
 			$result['warranty_refreshed'] = true;
 		}
 
@@ -203,7 +202,7 @@ final class Sync {
 	 *
 	 * @param Connection $connection Connection.
 	 * @param string     $language   Content language.
-	 * @param string     $lock_token Sync owner token.
+	 * @param string     $lock_token Lock token.
 	 * @return int Number of vehicles updated.
 	 */
 	private static function refresh_details( Connection $connection, string $language, string $lock_token ): int {
@@ -220,18 +219,24 @@ final class Sync {
 		$provider = $connection->provider();
 		$updated  = 0;
 
+		// Problems that affect every vehicle: stop instead of waiting for 25 timeouts.
+		$stop_on = array( 'dinv_rate_limited', 'dinv_api_transport', 'dinv_oauth_transport', 'dinv_oauth_failed', 'dinv_forbidden' );
+
 		foreach ( Repository::vehicles_needing_details( $connection->id, $limit ) as $external_id ) {
-			self::require_lock( $lock_token );
+			if ( ! self::refresh_lock( $lock_token ) ) {
+				break;
+			}
 			$detail = $provider->fetch_listing_detail( $connection, $external_id, $language );
-			$lease  = self::require_lock( $lock_token );
 			if ( is_wp_error( $detail ) ) {
 				Logger::log( 'warning', 'detail_refresh_failed', 'Vehicle detail refresh failed.', array( 'error_code' => $detail->get_error_code() ) );
-				if ( 'dinv_rate_limited' === $detail->get_error_code() ) {
+				if ( in_array( $detail->get_error_code(), $stop_on, true ) ) {
 					break;
 				}
+				// Try this one again tomorrow, so it cannot block the others.
+				Repository::postpone_details( $connection->id, $external_id );
 				continue;
 			}
-			Repository::store_details( $connection->id, $external_id, $detail, $lease );
+			Repository::store_details( $connection->id, $external_id, $detail );
 			++$updated;
 		}
 
@@ -257,34 +262,30 @@ final class Sync {
 			'expires_at' => time() + self::LOCK_TTL,
 		);
 
-		// Core add_option() can update the existing value on a concurrent insert.
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- First acquisition must never replace an incumbent.
-		$inserted = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO %i (option_name,option_value,autoload) VALUES (%s,%s,'no')", $wpdb->options, Sync_Lease::OPTION, maybe_serialize( $payload ) ) );
-		wp_cache_delete( Sync_Lease::OPTION, 'options' );
-		wp_cache_delete( 'notoptions', 'options' );
-		if ( 1 === $inserted ) {
+		// Only one concurrent request can create the option.
+		if ( add_option( self::LOCK_OPTION, $payload, '', false ) ) {
 			return $token;
 		}
 
-		$existing = get_option( Sync_Lease::OPTION, null );
+		$existing = get_option( self::LOCK_OPTION, null );
 		if ( is_array( $existing ) && (int) ( $existing['expires_at'] ?? 0 ) > time() ) {
 			return new WP_Error( 'dinv_sync_locked', __( 'A synchronization is already running.', 'dealer-inventory-for-autoscout24' ) );
 		}
 
 		// Expired or malformed lock: replace it only if nobody else did first.
+		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Compare-and-swap on the lock row.
 		$updated = $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND BINARY option_value=%s",
+				"UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND option_value=%s",
 				maybe_serialize( $payload ),
-				Sync_Lease::OPTION,
+				self::LOCK_OPTION,
 				maybe_serialize( $existing )
 			)
 		);
 
 		if ( 1 === $updated ) {
-			wp_cache_delete( Sync_Lease::OPTION, 'options' );
+			wp_cache_delete( self::LOCK_OPTION, 'options' );
 			return $token;
 		}
 
@@ -292,36 +293,24 @@ final class Sync {
 	}
 
 	/**
-	 * Stop nested provider or persistence work as soon as the owner changes.
-	 *
-	 * @param string $token Lock token.
-	 * @throws Sync_Lock_Lost When the lease cannot be renewed.
-	 */
-	private static function require_lock( string $token ): Sync_Lease {
-		$lease = self::refresh_lock( $token );
-		if ( false === $lease ) {
-			throw new Sync_Lock_Lost();
-		}
-		return $lease;
-	}
-
-	/**
 	 * Extend the lock while this process still owns it.
 	 *
-	 * @param string   $token Lock token.
-	 * @param int|null $now   Renewal time, defaults to the current timestamp.
-	 * @return Sync_Lease|false Renewed lease, or false when another run took it.
+	 * @param string $token Lock token.
+	 * @return bool False when another run took the lock.
 	 */
-	private static function refresh_lock( string $token, ?int $now = null ): Sync_Lease|false {
-		wp_cache_delete( Sync_Lease::OPTION, 'options' );
-		$existing = get_option( Sync_Lease::OPTION, null );
+	private static function refresh_lock( string $token ): bool {
+		wp_cache_delete( self::LOCK_OPTION, 'options' );
+		$existing = get_option( self::LOCK_OPTION, null );
 		if ( ! is_array( $existing ) || ! is_string( $existing['token'] ?? null ) || ! hash_equals( $existing['token'], $token ) ) {
 			return false;
 		}
 
 		$updated_lock               = $existing;
-		$updated_lock['expires_at'] = ( $now ?? time() ) + self::LOCK_TTL;
-		$updated_lock['revision']   = wp_generate_uuid4();
+		$updated_lock['expires_at'] = time() + self::LOCK_TTL;
+
+		// MySQL reports 0 changed rows when a value stays the same. Two refreshes
+		// within one second would then look like a lost lock, so count them.
+		$updated_lock['beat'] = (int) ( $existing['beat'] ?? 0 ) + 1;
 
 		// Extend the lock only if the stored value is still the one we read.
 		// Another request may have taken over after the read above.
@@ -329,15 +318,15 @@ final class Sync {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic compare-and-swap prevents overwriting a concurrent lock takeover.
 		$updated = $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND BINARY option_value=%s",
+				"UPDATE {$wpdb->options} SET option_value=%s WHERE option_name=%s AND option_value=%s",
 				maybe_serialize( $updated_lock ),
-				Sync_Lease::OPTION,
+				self::LOCK_OPTION,
 				maybe_serialize( $existing )
 			)
 		);
 
-		wp_cache_delete( Sync_Lease::OPTION, 'options' );
-		return 1 === $updated ? new Sync_Lease( $updated_lock ) : false;
+		wp_cache_delete( self::LOCK_OPTION, 'options' );
+		return 1 === $updated;
 	}
 
 	/**
@@ -346,30 +335,26 @@ final class Sync {
 	 * @param string $token Lock token.
 	 */
 	private static function release_lock( string $token ): void {
-		wp_cache_delete( Sync_Lease::OPTION, 'options' );
-		$existing = get_option( Sync_Lease::OPTION, null );
+		wp_cache_delete( self::LOCK_OPTION, 'options' );
+		$existing = get_option( self::LOCK_OPTION, null );
 		if ( is_array( $existing ) && is_string( $existing['token'] ?? null ) && hash_equals( $existing['token'], $token ) ) {
-			global $wpdb;
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release only the exact lease read above.
-			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name=%s AND BINARY option_value=%s", Sync_Lease::OPTION, maybe_serialize( $existing ) ) );
-			wp_cache_delete( Sync_Lease::OPTION, 'options' );
+			delete_option( self::LOCK_OPTION );
 		}
 	}
 
 	/**
 	 * Store a failed run.
 	 *
-	 * @param string     $message Error message.
-	 * @param float      $started Start time.
-	 * @param Sync_Lease $lease   Current lease.
+	 * @param string $message Error message.
+	 * @param float  $started Start time.
 	 */
-	private static function store_failure( string $message, float $started, Sync_Lease $lease ): void {
+	private static function store_failure( string $message, float $started ): void {
 		$stats               = get_option( 'dinv_sync_stats', array() );
 		$stats               = is_array( $stats ) ? $stats : array();
 		$stats['duration']   = round( microtime( true ) - $started, 3 );
 		$stats['last_error'] = sanitize_text_field( $message );
-		$lease->write_option( 'dinv_sync_stats', $stats, true );
-		$lease->write_option( 'dinv_connection_status', 'error', false );
+		update_option( 'dinv_sync_stats', $stats, true );
+		update_option( 'dinv_connection_status', 'error', false );
 		Logger::log( 'error', 'sync_failed', 'Synchronization failed.', array( 'reason' => $message ) );
 	}
 }

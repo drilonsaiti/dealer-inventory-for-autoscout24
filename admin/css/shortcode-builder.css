@@ -6,7 +6,7 @@
 .dinv-builder__section:first-of-type { padding-top:0; margin-top:0; border-top:0; }
 .dinv-builder__section h3 { margin:0 0 14px; font-size:15px; }
 .dinv-builder__grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px 16px; }
-.dinv-builder__field { display:grid; align-content:start; gap:6px; min-width:0; }
+.dinv-builder__field { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; min-width:0; }
 .dinv-builder__field > span { color:#50575e; font-size:12px; font-weight:700; }
 .dinv-builder__field input[type="text"],
 .dinv-builder__field input[type="number"],
@@ -41,8 +41,7 @@
 
 @media(max-width:700px){
     .dinv-builder__grid,
-    .dinv-builder__toggles { grid-template-columns:1fr; }
+    .dinv-builder__toggles { grid-template-columns:minmax(0,1fr); }
     .dinv-builder__toolbar { display:block; }
     .dinv-builder__toolbar label { min-width:0; margin-bottom:12px; }
-    .dinv-param-table { display:block; overflow-x:auto; }
 }

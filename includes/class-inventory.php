@@ -158,7 +158,8 @@ final class Inventory {
 
 		$page = 1;
 		if ( $config['show_pagination'] ) {
-			$page = max( 1, absint( $read( 'page' ) ) );
+			// The upper limit keeps the SQL offset far away from integer overflows.
+			$page = max( 1, min( 100000, absint( $read( 'page' ) ) ) );
 		}
 
 		$need_total = $config['show_count'] || $config['show_pagination'];
@@ -170,7 +171,10 @@ final class Inventory {
 			$known_total = (int) $this->facets()['total'];
 		}
 
-		$this->results = Repository::search( $this->filters, $page, $per_page, $this->sort, $need_total, $known_total, true );
+		$this->results = Repository::search( $this->filters, $page, $per_page, $this->sort, $need_total, $known_total );
+		if ( $page > 1 && $this->results['total_pages'] > 0 && $page > $this->results['total_pages'] ) {
+			$this->results = Repository::search( $this->filters, $this->results['total_pages'], $per_page, $this->sort, $need_total, $known_total );
+		}
 
 		$this->renderer = new Renderer( $config );
 		if ( '' !== $base_url ) {

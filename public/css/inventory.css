@@ -304,6 +304,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
+	min-height: 32px;
 	color: var(--dinv-accent);
 	font-weight: 600;
 	text-decoration: none;
@@ -451,6 +452,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
+	min-height: 32px;
 	color: var(--dinv-accent);
 	font-weight: 600;
 	list-style: none;
@@ -969,6 +971,23 @@
 	}
 }
 
+/* The limits above look at the screen. In a narrow theme column (often about
+   650px, also on large screens) the cards would be squeezed, so the tablet and
+   phone columns also apply when the results themselves are that narrow. */
+@container dinv-results (max-width: 600px) {
+	.dinv-items--card,
+	.dinv-items--grid {
+		grid-template-columns: repeat(var(--dinv-cols-tablet), minmax(0, 1fr));
+	}
+}
+
+@container dinv-results (max-width: 400px) {
+	.dinv-items--card,
+	.dinv-items--grid {
+		grid-template-columns: repeat(var(--dinv-cols-mobile), minmax(0, 1fr));
+	}
+}
+
 /* Shared vehicle parts */
 
 .dinv-vehicle {
@@ -1427,6 +1446,8 @@
 /* Table layout */
 
 .dinv-table-wrap {
+	/* Also contains the visually hidden texts, which would widen the page otherwise. */
+	position: relative;
 	overflow-x: auto;
 	background: var(--dinv-panel-2);
 	border: 1px solid var(--dinv-border);
@@ -1477,7 +1498,8 @@
 }
 
 .dinv-table__image {
-	width: 112px;
+	width: 124px;
+	min-width: 124px;
 }
 
 .dinv-table__image img {
@@ -1513,13 +1535,27 @@
 	text-align: right;
 }
 
+.dinv-icon-link {
+	display: inline-grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 1px solid var(--dinv-border);
+	border-radius: var(--dinv-radius-sm);
+}
+
+.dinv-icon-link:hover {
+	border-color: var(--dinv-border-hi);
+}
+
 .dinv-table .dinv-vehicle__cta {
 	min-height: 36px;
 	padding: 6px 12px;
 	font-size: 0.875rem;
 }
 
-@media (max-width: 760px) {
+/* By the width of the results, so the table also stacks in a narrow column. */
+@container dinv-results (max-width: 760px) {
 	.dinv-table thead {
 		display: none;
 	}
@@ -1529,22 +1565,46 @@
 		display: block;
 	}
 
-	.dinv-table__row {
+	.dinv-table .dinv-table__row {
 		display: grid;
-		grid-template-columns: 96px 1fr;
+		grid-template-columns: 96px minmax(0, 1fr);
 		gap: 4px 14px;
 		padding: 14px;
 		border-bottom: 1px solid var(--dinv-border);
 	}
 
+	.dinv-table .dinv-table__row:last-child {
+		border-bottom: 0;
+	}
+
 	.dinv-table__row > * {
+		grid-column: 2;
 		padding: 0;
 		border: 0;
 	}
 
 	.dinv-table__image {
-		grid-row: span 6;
+		grid-column: 1;
+		grid-row: 1 / span 8;
 		width: auto;
+		min-width: 0;
+	}
+
+	/* No photo column: the texts use the full width. */
+	.dinv-table .dinv-table__row:not(:has(.dinv-table__image)) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.dinv-table__row:not(:has(.dinv-table__image)) > * {
+		grid-column: 1;
+	}
+
+	.dinv-table__price {
+		white-space: normal;
+	}
+
+	.dinv-table__price strong {
+		white-space: nowrap;
 	}
 
 	.dinv-table__row td[data-label]::before {
@@ -1763,6 +1823,10 @@
 
 /* Vehicle detail page ---------------------------------------------------- */
 
+.dinv-detail {
+	container: dinv-detail / inline-size;
+}
+
 .dinv-detail__nav {
 	margin-bottom: 18px;
 }
@@ -1771,6 +1835,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
+	min-height: 32px;
 	color: var(--dinv-accent);
 	font-weight: 600;
 	text-decoration: none;
@@ -1874,6 +1939,8 @@
 }
 
 .dinv-photos__thumbs {
+	/* Contains the visually hidden photo numbers; without it they widen the page. */
+	position: relative;
 	display: flex;
 	gap: 8px;
 	margin-top: 10px;
@@ -2038,9 +2105,10 @@
 	color: var(--dinv-accent);
 }
 
-@media (max-width: 900px) {
+/* By the available width: side by side needs room, also on large screens. */
+@container dinv-detail (max-width: 760px) {
 	.dinv-detail__top {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 
 	.dinv-detail__summary {
@@ -2477,9 +2545,36 @@
 	line-height: 1.25;
 }
 
-@media (max-width: 760px) {
+@container dinv-results (max-width: 760px) {
 	:is(.dinv-inventory, .dinv-detail) .dinv-table .dinv-table__row > :is(th, td) {
 		padding: 0;
 		border: 0;
+	}
+}
+
+/* Lists that need their own spacing after the reset above. */
+
+:is(.dinv-inventory, .dinv-detail) ul.dinv-combobox__list {
+	padding: 6px;
+	border: 1px solid var(--dinv-border-hi);
+}
+
+:is(.dinv-inventory, .dinv-detail) ul.dinv-photos__thumbs {
+	margin-top: 10px;
+	padding-bottom: 4px;
+}
+
+:is(.dinv-inventory, .dinv-detail) ul.dinv-detail__keyspecs {
+	padding: 16px 0;
+	border: solid var(--dinv-border);
+	border-width: 1px 0;
+}
+
+/* iPhones zoom into the page when a focused field has text below 16px. */
+@media (max-width: 860px) {
+	:is(.dinv-inventory, .dinv-detail) .dinv-select select,
+	:is(.dinv-inventory, .dinv-detail) input.dinv-input:is([type="number"], [type="search"], [type="text"]),
+	:is(.dinv-inventory, .dinv-detail) .dinv-filters--sidebar .dinv-input-wrap.has-unit input.dinv-input {
+		font-size: 16px;
 	}
 }

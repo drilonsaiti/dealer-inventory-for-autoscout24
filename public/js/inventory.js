@@ -82,6 +82,26 @@
 		return node;
 	}
 
+	/**
+	 * URL of a REST route. The base may already have a query string: sites with
+	 * plain permalinks use "?rest_route=…", and language plugins add "?lang=…".
+	 */
+	function endpoint( route, params ) {
+		var url = new URL( cfg.restBase, window.location.href );
+		var plain = url.searchParams.get( 'rest_route' );
+		if ( plain !== null ) {
+			url.searchParams.set( 'rest_route', plain.replace( /\/$/, '' ) + route );
+		} else {
+			url.pathname = url.pathname.replace( /\/$/, '' ) + route;
+		}
+		if ( params ) {
+			params.forEach( function ( value, key ) {
+				url.searchParams.set( key, value );
+			} );
+		}
+		return url.toString();
+	}
+
 	function withCount( label, count, show ) {
 		return show ? label + ' (' + fmt( count ) + ')' : label;
 	}
@@ -583,7 +603,6 @@
 		this.backdrop = root.querySelector( '[data-dinv-drawer-backdrop]' );
 		this.config = parseJSON( root.dataset.config, {} );
 		this.version = root.dataset.version || '0';
-		this.treeVersion = this.version;
 		this.urlState = root.dataset.urlState !== '0';
 		this.paginationType = root.dataset.pagination || 'numbers';
 		this.presetSort = root.dataset.presetSort || '';
@@ -695,9 +714,6 @@
 		if ( this.root.dataset.locale ) {
 			params.set( 'dinv_locale', this.root.dataset.locale );
 		}
-		if ( this.makeModel && ! part ) {
-			params.set( 'dinv_tree_version', this.treeVersion );
-		}
 		params.set( 'v', this.version );
 		return params;
 	};
@@ -709,7 +725,7 @@
 		}
 		var self = this;
 		return window
-			.fetch( cfg.restBase + '/vehicles?' + key, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: signal } )
+			.fetch( endpoint( '/vehicles', params ), { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: signal } )
 			.then( function ( response ) {
 				if ( ! response.ok ) {
 					throw new Error( 'HTTP ' + response.status );
@@ -756,16 +772,13 @@
 		if ( this.error ) {
 			this.error.hidden = true;
 		}
+		this.failed = null;
 
 		var self = this;
 		var params = this.requestParams( page, options.append ? 'items' : '' );
 		return this.fetch( params, this.controller ? this.controller.signal : undefined )
 			.then( function ( data ) {
-				var returnedPage = Math.max( 1, Number( data.page ) || page );
-				if ( options.append && returnedPage !== page ) {
-					return self.load( returnedPage, { push: options.push, quiet: options.quiet } );
-				}
-				self.render( data, returnedPage, options );
+				self.render( data, page, options );
 				self.busy( false );
 			} )
 			.catch( function ( error ) {
@@ -773,6 +786,7 @@
 					return;
 				}
 				self.busy( false );
+				self.failed = { page: page, options: options };
 				// Keep the rendered vehicles; show the error only when there are none.
 				if ( self.error && ( ! self.results || ! self.results.querySelector( '[data-dinv-items]' ) || ! options.quiet ) ) {
 					self.error.hidden = false;
@@ -818,7 +832,8 @@
 				var table = document.createElement( 'table' );
 				table.appendChild( holder );
 			}
-			holder.innerHTML = data.html || '';
+			// A clamped page (vehicles were sold meanwhile) is already on screen: add nothing twice.
+			holder.innerHTML = Number( data.page || page ) === page ? data.html || '' : '';
 			firstNew = holder.firstElementChild;
 			while ( holder.firstChild ) {
 				items.appendChild( holder.firstChild );
@@ -849,17 +864,14 @@
 			this.empty.hidden = Number( data.total ) !== 0;
 		}
 		if ( this.makeModel && data.facets ) {
-			if ( Array.isArray( data.tree ) ) {
-				this.makeModel.tree = data.tree;
-				this.treeVersion = data.treeVersion || this.version;
-			}
 			this.makeModel.update( data.facets );
 		}
 		if ( data.choices ) {
 			this.updateChoices( data.choices );
 		}
 
-		this.page = page;
+		// The server answers with the last page when fewer vehicles are left.
+		this.page = Number( data.page ) || page;
 		this.updateBadge();
 		this.observeInfinite();
 
@@ -867,7 +879,7 @@
 			this.announce( data );
 		}
 		if ( options.push !== false && ! options.quiet ) {
-			this.pushUrl( this.page );
+			this.pushUrl( options.append ? 1 : this.page );
 		}
 		if ( options.append && firstNew && options.focus ) {
 			var link = firstNew.querySelector( '.dinv-vehicle__link, .dinv-vehicle__cta' );
@@ -1159,8 +1171,11 @@
 			}
 
 			if ( target.closest( '[data-dinv-retry]' ) ) {
+				// Repeat exactly what failed: after "Show more" the vehicles that are
+				// already on the page have to stay there.
+				var failed = self.failed || { page: self.page, options: { push: false } };
 				self.cache = {};
-				self.load( self.page, { push: false } );
+				self.load( failed.page, failed.options );
 			}
 		} );
 	};
@@ -1213,7 +1228,7 @@
 		var self = this;
 		var run = function () {
 			window
-				.fetch( cfg.restBase + '/status', { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' } )
+				.fetch( endpoint( '/status' ), { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' } )
 				.then( function ( response ) {
 					return response.json();
 				} )

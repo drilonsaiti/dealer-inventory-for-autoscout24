@@ -2,13 +2,42 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.1]
 
-- Synchronization validates listing and warranty pages, reports failed writes and publishes the set of visible vehicles after a complete listing download.
-- Sync writes check lease ownership in the database statement, protecting vehicle rows and sync status during a takeover. Database migrations verify the required schema and retry failed steps.
-- Cached interactive lists refresh their make and model choices. Detail links preserve routing parameters, and pagination follows the page returned by the server.
-- REST rendering restores the visitor's locale, bounds input and page depth, and reuses up to 32 choice-count results per inventory generation.
-- Prices and integers use WordPress formatting when PHP intl is unavailable. Coding standards checks exclude release builds.
+### Fixed
+- **Sync:** two lock refreshes within the same second looked like a lost lock. Stocks of exactly 20, 40, 60 … vehicles could never be synchronized, and small stocks failed on fast connections ("Another synchronization took over").
+- **Sync:** an answer without a listing array (empty body, maintenance message) counted as "no vehicles" and hid the whole stock. It is now an error, and nothing is hidden. The same applies when the database refuses a write.
+- **Sync:** all pages are read when the API does not send the `last` flag.
+- **Sync:** vehicles whose details cannot be loaded are tried again after one day instead of blocking the others in every run. The vehicle list is published before the details are downloaded.
+- Vehicles with characters such as ★ or ✔ in the title had a detail page that redirected forever. Slugs are now plain ASCII; other URLs do not change.
+- Fatal error on servers without the PHP `intl` extension.
+- Filters, sorting and paging failed with plain permalinks, and with language plugins that add a parameter to the REST URL.
+- "Try again" after a failed "Show more" replaced the list and removed vehicles from the page.
+- "Škoda" was sorted after "VW".
+- Detail page URLs keep working when a script or WP-CLI changes the permalink structure.
+- Dealer name, address and phone number of the previous dealer stayed visible after the Seller ID was changed.
+
+### Responsive and design
+- Detail pages were up to 1200px wide on phones, because hidden labels in the photo strip widened the page.
+- The table layout lost the photo column and cut off the price on tablets and in narrow theme columns. It now stacks by the available width.
+- Cards and the detail page adapt to the width of the content column, not only to the screen.
+- The smaller side padding for phones was always overridden by the Design settings.
+- Form fields use 16px text on small screens, so iPhones no longer zoom in. The arrow links in the table are large enough to tap.
+- The dropdown of the make/model search, the photo strip and the key data got their spacing and borders back.
+- The Display, Design and Help screens fit on phones.
+
+### Performance
+- Gallery thumbnails requested 768px images for 96px previews; they now use 256px. Table photos have a `srcset`.
+- Pages without an inventory no longer run the block parser.
+
+### Security and privacy
+- `dinv_price_from=1e309` and similar values caused a database error that any visitor could trigger. Array parameters no longer cause PHP warnings.
+- The stored Client Secret can be deleted under **Connection**, for example after moving it to `wp-config.php`. If the server cannot encrypt it, the screen says so instead of reporting success.
+- The sample text of `wp-config-sample.php` is never used as an encryption key. Existing secrets stay readable.
+- The public inventory version is no longer derived from the stored credentials.
+- Hidden (sold) vehicles are deleted after 90 days (filter `dinv_prune_inactive_days`, `0` keeps them).
+- The admin preview can only be framed by the same site and sends no referrer to other sites.
+- Removed the IDE folder and an old repository name from the published files.
 
 ## [1.1.0]
 

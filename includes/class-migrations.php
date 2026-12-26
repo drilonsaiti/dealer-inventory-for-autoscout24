@@ -25,7 +25,7 @@ final class Migrations {
 	/**
 	 * Latest schema version.
 	 */
-	public const VERSION = 4;
+	public const VERSION = 3;
 
 	/**
 	 * Run pending migrations. Cheap when up to date (one autoloaded option read).
@@ -42,25 +42,16 @@ final class Migrations {
 		}
 		set_transient( 'dinv_migrating', 1, 5 * MINUTE_IN_SECONDS );
 
-		try {
-			foreach ( self::steps() as $version => $step ) {
-				if ( $version <= $current ) {
-					continue;
-				}
-				if ( ! call_user_func( $step ) || ! update_option( self::OPTION, $version, true ) ) {
-					Logger::log( 'error', 'migration_failed', 'Database migration failed.', array( 'migration' => $version ) );
-					global $wpdb;
-					if ( '' !== $wpdb->last_error ) {
-						// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- The plugin log table may itself be unavailable during installation.
-						error_log( 'Dealer Inventory database migration failed: ' . (int) $version );
-					}
-					return;
-				}
-				$current = $version;
+		foreach ( self::steps() as $version => $step ) {
+			if ( $version <= $current ) {
+				continue;
 			}
-		} finally {
-			delete_transient( 'dinv_migrating' );
+			call_user_func( $step );
+			update_option( self::OPTION, $version, true );
+			$current = $version;
 		}
+
+		delete_transient( 'dinv_migrating' );
 	}
 
 	/**
@@ -73,16 +64,14 @@ final class Migrations {
 			1 => array( self::class, 'v1_install' ),
 			2 => array( self::class, 'v2_phase_two_settings' ),
 			3 => array( self::class, 'v3_fewer_queries' ),
-			// Recheck installs whose old migration runner accepted incomplete DDL.
-			4 => array( Repository::class, 'create_tables' ),
 		);
 	}
 
 	/**
 	 * Version 1: create the vehicles and logs tables.
 	 */
-	public static function v1_install(): bool {
-		return Repository::create_tables();
+	public static function v1_install(): void {
+		Repository::create_tables();
 	}
 
 	/**
@@ -94,10 +83,8 @@ final class Migrations {
 	 * - design_image_ratio becomes the per-instance "image_ratio".
 	 * - Old preset names map to the new presets (colors stay as saved).
 	 */
-	public static function v2_phase_two_settings(): bool {
-		if ( ! Repository::create_tables() ) {
-			return false;
-		}
+	public static function v2_phase_two_settings(): void {
+		Repository::create_tables();
 
 		$stored = get_option( Settings::OPTION );
 		if ( is_array( $stored ) ) {
@@ -173,32 +160,23 @@ final class Migrations {
 
 			// Fill the new keys with their defaults on next read.
 			unset( $stored['_version'] );
-			if ( ! update_option( Settings::OPTION, $stored, true ) && get_option( Settings::OPTION ) !== $stored ) {
-				return false;
-			}
+			update_option( Settings::OPTION, $stored, true );
 			Settings::reset_cache();
 		}
 
-		return update_option( 'dinv_flush_rewrite', '1', true ) || '1' === get_option( 'dinv_flush_rewrite' );
+		update_option( 'dinv_flush_rewrite', '1', true );
 	}
 
 	/**
 	 * Version 3: options read on every request are autoloaded, and the
 	 * derived lists move from two transients to one cache option.
 	 */
-	public static function v3_fewer_queries(): bool {
-		global $wpdb;
+	public static function v3_fewer_queries(): void {
 		if ( false === get_option( 'dinv_flush_rewrite' ) ) {
-			if ( ! add_option( 'dinv_flush_rewrite', '0', '', true ) ) {
-				return false;
-			}
+			add_option( 'dinv_flush_rewrite', '0', '', true );
 		}
 		wp_set_options_autoload( array( 'dinv_flush_rewrite', 'dinv_seller_profile' ), true );
 
-		if ( '' !== $wpdb->last_error ) {
-			return false;
-		}
 		Repository::invalidate_public_cache();
-		return true;
 	}
 }

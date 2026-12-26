@@ -44,6 +44,7 @@ final class Admin {
 		add_action( 'admin_post_dinv_reset_design', array( $this, 'reset_design' ) );
 		add_action( 'admin_post_dinv_test_connection', array( $this, 'test_connection' ) );
 		add_action( 'admin_post_dinv_sync_now', array( $this, 'sync_now' ) );
+		add_action( 'admin_post_dinv_forget_secret', array( $this, 'forget_secret' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( DINV_PLUGIN_FILE ), array( $this, 'action_links' ) );
 		add_action( 'admin_init', array( $this, 'privacy_policy' ) );
 	}
@@ -120,7 +121,7 @@ final class Admin {
 
 		wp_enqueue_style( 'dinv-admin', DINV_PLUGIN_URL . 'admin/css/admin.css', array(), DINV_VERSION );
 
-		if ( in_array( $page, array( 'dinv-display', 'dinv-design', 'dinv-help' ), true ) ) {
+		if ( in_array( $page, array( 'dinv-connection', 'dinv-display', 'dinv-design', 'dinv-help' ), true ) ) {
 			$deps = array( 'jquery', 'jquery-ui-sortable' );
 			if ( 'dinv-design' === $page ) {
 				wp_enqueue_style( 'wp-color-picker' );
@@ -258,6 +259,11 @@ final class Admin {
 						<div class="notice notice-warning inline"><p><?php esc_html_e( 'OpenSSL is not available on this server. Define DINV_CLIENT_SECRET in wp-config.php instead of saving the secret here.', 'dealer-inventory-for-autoscout24' ); ?></p></div>
 					<?php endif; ?>
 					<?php $this->settings_form( 'dinv-connection', array_keys( Schema::group( 'connection' ) ), __( 'Save connection', 'dealer-inventory-for-autoscout24' ) ); ?>
+					<?php
+					if ( '' !== (string) Settings::get( 'client_secret', '' ) ) {
+						$this->action_form( 'dinv_forget_secret', __( 'Delete the saved Client Secret', 'dealer-inventory-for-autoscout24' ), 'button-link-delete', __( 'Delete the saved Client Secret? The synchronization stops until you enter a new one.', 'dealer-inventory-for-autoscout24' ) );
+					}
+					?>
 				</section>
 
 				<section class="dinv-admin__card">
@@ -512,6 +518,7 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 
 			<section class="dinv-admin__card dinv-admin__widecard">
 				<h2><?php esc_html_e( 'All shortcode parameters', 'dealer-inventory-for-autoscout24' ); ?></h2>
+				<div class="dinv-admin__scroll">
 				<table class="widefat striped dinv-param-table">
 					<thead>
 						<tr>
@@ -532,6 +539,7 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 						<?php endforeach; ?>
 					</tbody>
 				</table>
+				</div>
 			</section>
 
 			<div class="dinv-admin__grid">
@@ -609,6 +617,8 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 		// A different dealer account must never keep showing the previous dealer's cars.
 		if ( $old_connection->seller_id !== $new_connection->seller_id || $old_connection->provider !== $new_connection->provider ) {
 			Repository::deactivate_connection( $new_connection->id );
+			// Name, address and phone number of the previous dealer.
+			delete_option( 'dinv_seller_profile' );
 		}
 
 		if ( ( $old['detail_base'] ?? '' ) !== ( $new['detail_base'] ?? '' ) ) {
@@ -619,7 +629,20 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 			Scheduler::reschedule();
 		}
 
+		if ( Settings::secret_rejected() ) {
+			$this->redirect( $return_page, 'error', __( 'The Client Secret was not saved because this server cannot encrypt it (OpenSSL is missing). Define DINV_CLIENT_SECRET in wp-config.php instead.', 'dealer-inventory-for-autoscout24' ) );
+		}
+
 		$this->redirect( $return_page, 'success', __( 'Settings saved.', 'dealer-inventory-for-autoscout24' ) );
+	}
+
+	/**
+	 * Delete the stored API secret (for example after moving it to wp-config.php).
+	 */
+	public function forget_secret(): void {
+		$this->guard( 'dinv_forget_secret' );
+		Settings::forget_secret();
+		$this->redirect( 'dinv-connection', 'success', __( 'The saved Client Secret was deleted.', 'dealer-inventory-for-autoscout24' ) );
 	}
 
 	/**
@@ -660,6 +683,9 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 	 */
 	public function sync_now(): void {
 		$this->guard( 'dinv_sync_now' );
+
+		// A closed tab must not stop the download halfway.
+		ignore_user_abort( true );
 
 		$result = Sync::run( true );
 		if ( is_wp_error( $result ) ) {
@@ -1042,16 +1068,17 @@ define( 'DINV_SELLER_ID', 12345 );</code></pre>
 	/**
 	 * Button that posts a nonce-protected admin action.
 	 *
-	 * @param string $action Action.
-	 * @param string $label  Button label.
-	 * @param string $type   Button type.
+	 * @param string $action  Action.
+	 * @param string $label   Button label.
+	 * @param string $type    Button type.
+	 * @param string $confirm Question to confirm first ('' for none).
 	 */
-	private function action_form( string $action, string $label, string $type ): void {
+	private function action_form( string $action, string $label, string $type, string $confirm = '' ): void {
 		?>
 		<form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post">
 			<input type="hidden" name="action" value="<?php echo esc_attr( $action ); ?>">
 			<?php wp_nonce_field( $action ); ?>
-			<?php submit_button( $label, $type, 'submit', false ); ?>
+			<?php submit_button( $label, $type, 'submit', false, '' !== $confirm ? array( 'data-dinv-confirm' => $confirm ) : '' ); ?>
 		</form>
 		<?php
 	}

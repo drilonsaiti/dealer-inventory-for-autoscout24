@@ -63,6 +63,9 @@ final class Preview {
 		$atts['url_state'] = 'false';
 
 		nocache_headers();
+		// The URL carries a nonce and unsaved settings: only for the admin iframe, never as a referrer.
+		header( 'X-Frame-Options: SAMEORIGIN' );
+		header( 'Referrer-Policy: same-origin' );
 		add_filter( 'show_admin_bar', '__return_false' );
 		add_filter(
 			'wp_robots',

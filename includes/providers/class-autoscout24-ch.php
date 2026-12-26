@@ -133,94 +133,111 @@ final class AutoScout24_CH implements Provider {
 	 * @return int|WP_Error
 	 */
 	public function fetch_listings( Connection $connection, string $language, callable $on_row ): int|WP_Error {
-		$ids = $this->download_pages(
-			$connection,
-			$language,
-			array(),
-			function ( array $item, int $position ) use ( $connection, $on_row ): bool {
+		$page     = 0;
+		$received = 0;
+
+		do {
+			$response = $this->search( $connection, array(), $page, self::PAGE_SIZE, $language );
+			if ( is_wp_error( $response ) ) {
+				return $response;
+			}
+
+			$items = $this->page_items( $response );
+			if ( is_wp_error( $items ) ) {
+				return $items;
+			}
+			foreach ( $items as $index => $item ) {
+				if ( ! is_array( $item ) ) {
+					continue;
+				}
 				$row = $this->normalize( $item, $connection );
 				if ( null === $row ) {
-					return false;
+					continue;
 				}
-				$on_row( $row, $position );
-				return true;
+				$on_row( $row, ( $page * self::PAGE_SIZE ) + $index );
+				++$received;
 			}
-		);
-		return is_wp_error( $ids ) ? $ids : count( $ids );
+
+			++$page;
+			$last = self::is_last_page( $response, $page, count( $items ) );
+		} while ( ! $last && $page < self::MAX_PAGES );
+
+		// Stopped at the page cap: the list is incomplete, so nothing may be hidden as "missing".
+		if ( ! $last ) {
+			return new WP_Error( 'dinv_too_many_pages', __( 'The stock is too large to download in one sync. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
+		}
+
+		return $received;
 	}
 
 	/**
 	 * Ids of listings with a warranty (one paged query for the whole stock).
 	 *
-	 * @param Connection    $connection Connection.
-	 * @param string        $language   Content language.
-	 * @param callable|null $heartbeat Optional lease renewal between pages.
+	 * @param Connection $connection Connection.
+	 * @param string     $language   Content language.
 	 * @return int[]|WP_Error
 	 */
-	public function fetch_warranty_ids( Connection $connection, string $language, ?callable $heartbeat = null ): array|WP_Error {
-		return $this->download_pages( $connection, $language, array( 'hasWarrantyOnly' => true ), null, $heartbeat );
+	public function fetch_warranty_ids( Connection $connection, string $language ): array|WP_Error {
+		$ids  = array();
+		$page = 0;
+
+		do {
+			$response = $this->search( $connection, array( 'hasWarrantyOnly' => true ), $page, self::PAGE_SIZE, $language );
+			if ( is_wp_error( $response ) ) {
+				return $response;
+			}
+
+			$items = $this->page_items( $response );
+			if ( is_wp_error( $items ) ) {
+				return $items;
+			}
+			foreach ( $items as $item ) {
+				$id = is_array( $item ) ? absint( $item['id'] ?? 0 ) : 0;
+				if ( $id ) {
+					$ids[] = $id;
+				}
+			}
+
+			++$page;
+			$last = self::is_last_page( $response, $page, count( $items ) );
+		} while ( ! $last && $page < self::MAX_PAGES );
+
+		return array_values( array_unique( $ids ) );
 	}
 
 	/**
-	 * Read one consistent snapshot, checking both pagination and unique row IDs.
+	 * Listings of a search response.
 	 *
-	 * @param Connection    $connection Connection.
-	 * @param string        $language   Content language.
-	 * @param array         $query      Additional search criteria.
-	 * @param callable|null $visit      Optional listing consumer, false rejects the row.
-	 * @param callable|null $heartbeat Optional lease renewal between pages.
-	 * @return int[]|WP_Error
+	 * A successful answer without a listing array (empty body, maintenance
+	 * page, changed format) must not be read as "this dealer has no cars".
+	 *
+	 * @param array $response Decoded response.
+	 * @return array|WP_Error
 	 */
-	private function download_pages( Connection $connection, string $language, array $query, ?callable $visit = null, ?callable $heartbeat = null ): array|WP_Error {
-		$seen           = array();
-		$expected_total = null;
-		$expected_pages = null;
-		for ( $page = 0; $page < self::MAX_PAGES; ++$page ) {
-			if ( $heartbeat ) {
-				$heartbeat();
-			}
-			$data = $this->search( $connection, $query, $page, self::PAGE_SIZE, $language );
-			if ( is_wp_error( $data ) ) {
-				return $data;
-			}
-			$total = $data['totalElements'] ?? null;
-			$pages = $data['totalPages'] ?? null;
-			$last  = $data['last'] ?? null;
-			if ( ! is_int( $total ) || 0 > $total || ! is_int( $pages ) || 0 > $pages || ! is_bool( $last )
-				|| ! is_array( $data['content'] ?? null ) || count( $data['content'] ) > self::PAGE_SIZE
-				|| ( 0 === $pages && 0 !== $total )
-				|| ( ! $last && empty( $data['content'] ) )
-				|| ( isset( $data['number'] ) && $page !== $data['number'] )
-				|| ( null !== $expected_total && ( $total !== $expected_total || $pages !== $expected_pages ) ) ) {
-				return self::invalid_snapshot();
-			}
-			$terminal_page = max( 1, $pages ) - 1;
-			$is_terminal   = $page === $terminal_page;
-			if ( $last !== $is_terminal ) {
-				return self::invalid_snapshot();
-			}
-			$expected_total = $total;
-			$expected_pages = $pages;
-			foreach ( $data['content'] as $item ) {
-				$id = is_array( $item ) ? ( $item['id'] ?? null ) : null;
-				if ( ! is_int( $id ) || $id < 1 || isset( $seen[ $id ] ) || count( $seen ) >= $total ) {
-					return self::invalid_snapshot();
-				}
-				if ( $visit && ! $visit( $item, count( $seen ) ) ) {
-					return self::invalid_snapshot();
-				}
-				$seen[ $id ] = true;
-			}
-			if ( $last ) {
-				return count( $seen ) === $total ? array_keys( $seen ) : self::invalid_snapshot();
-			}
+	private function page_items( array $response ): array|WP_Error {
+		if ( isset( $response['content'] ) && is_array( $response['content'] ) ) {
+			return $response['content'];
 		}
-		return new WP_Error( 'dinv_too_many_pages', __( 'The stock is too large to download in one sync. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
+		Logger::log( 'error', 'api_incomplete_response', 'AutoScout24 listing search returned no listing array.' );
+		return new WP_Error( 'dinv_incomplete_response', __( 'AutoScout24 returned an incomplete answer. No vehicles were hidden.', 'dealer-inventory-for-autoscout24' ) );
 	}
 
-	/** Incomplete data must never authorize a visibility or warranty update. */
-	private static function invalid_snapshot(): WP_Error {
-		return new WP_Error( 'dinv_invalid_snapshot', __( 'AutoScout24 returned an incomplete or inconsistent inventory. Retry synchronization.', 'dealer-inventory-for-autoscout24' ) );
+	/**
+	 * Whether a search response is the last page.
+	 *
+	 * @param array $response Decoded response.
+	 * @param int   $done     Pages downloaded so far.
+	 * @param int   $count    Listings on this page.
+	 */
+	private static function is_last_page( array $response, int $done, int $count ): bool {
+		if ( ! empty( $response['last'] ) ) {
+			return true;
+		}
+		if ( isset( $response['totalPages'] ) ) {
+			return $done >= (int) $response['totalPages'];
+		}
+		// No page count: an empty page ends the list, and without a "last" flag a short page does too.
+		return 0 === $count || ( ! isset( $response['last'] ) && $count < self::PAGE_SIZE );
 	}
 
 	/**
@@ -276,6 +293,10 @@ final class AutoScout24_CH implements Provider {
 
 		$equipment = array();
 		$items     = $this->request( $connection, 'GET', '/public/v1/listings/' . $listing_id . '/equipment?language=' . $lang );
+		if ( is_wp_error( $items ) && 'dinv_not_found' !== $items->get_error_code() ) {
+			// Temporary problem: keep the stored equipment instead of saving an empty list.
+			return $items;
+		}
 		if ( ! is_wp_error( $items ) ) {
 			foreach ( array( 'standard', 'optional' ) as $kind ) {
 				foreach ( (array) ( $items[ $kind ] ?? array() ) as $item ) {
@@ -334,7 +355,7 @@ final class AutoScout24_CH implements Provider {
 			return '';
 		}
 
-		$slug = sanitize_title( \DealerInventory\Vehicle::title( $vehicle ) );
+		$slug = \DealerInventory\Vehicle::slug( $vehicle );
 		if ( '' === $slug ) {
 			$slug = 'vehicle';
 		}
@@ -622,10 +643,6 @@ final class AutoScout24_CH implements Provider {
 		$data = '' !== $raw ? json_decode( $raw, true ) : array();
 
 		if ( $status >= 200 && $status < 300 ) {
-			// Associative decoding turns both an empty JSON object and a list into array().
-			if ( str_starts_with( $path, '/public/v1/listings/search?' ) && ! is_array( json_decode( $raw )->content ?? null ) ) {
-				return self::invalid_snapshot();
-			}
 			if ( '' === $raw ) {
 				return array( '_status' => $status );
 			}

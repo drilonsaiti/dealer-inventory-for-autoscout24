@@ -162,7 +162,13 @@ final class Design {
 		if ( empty( $settings['use_theme_styles'] ) && $bg && self::luminance( $bg ) < 0.2 ) {
 			$css .= 'color-scheme:dark;';
 		}
-		return $css . '}';
+		$css .= '}';
+
+		// These tokens win over the stylesheet, so the smaller phone padding has to follow them.
+		if ( isset( $tokens['--dinv-pad'] ) ) {
+			$css .= '@media (max-width:760px){.dinv-inventory,.dinv-detail{--dinv-pad:min(16px,' . $tokens['--dinv-pad'] . ')}}';
+		}
+		return $css;
 	}
 
 	/**

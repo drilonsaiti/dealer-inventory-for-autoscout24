@@ -35,7 +35,7 @@ final class Crypto {
 
 		$iv         = random_bytes( 12 );
 		$tag        = '';
-		$ciphertext = openssl_encrypt( $plaintext, self::CIPHER, self::key(), OPENSSL_RAW_DATA, $iv, $tag, '', 16 );
+		$ciphertext = openssl_encrypt( $plaintext, self::CIPHER, self::keys()[0], OPENSSL_RAW_DATA, $iv, $tag, '', 16 );
 
 		if ( false === $ciphertext ) {
 			return '';
@@ -60,9 +60,13 @@ final class Crypto {
 			return '';
 		}
 
-		$plaintext = openssl_decrypt( substr( $raw, 28 ), self::CIPHER, self::key(), OPENSSL_RAW_DATA, substr( $raw, 0, 12 ), substr( $raw, 12, 16 ) );
-
-		return false === $plaintext ? '' : $plaintext;
+		foreach ( self::keys() as $key ) {
+			$plaintext = openssl_decrypt( substr( $raw, 28 ), self::CIPHER, $key, OPENSSL_RAW_DATA, substr( $raw, 0, 12 ), substr( $raw, 12, 16 ) );
+			if ( false !== $plaintext ) {
+				return $plaintext;
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -73,16 +77,37 @@ final class Crypto {
 	}
 
 	/**
-	 * 256-bit key derived from the site's security keys.
+	 * 256-bit keys derived from the site's security keys: the current key
+	 * first, then the key older versions used when it differs.
+	 *
+	 * @return string[]
 	 */
-	private static function key(): string {
-		$material = '';
+	private static function keys(): array {
+		$values = array();
 		foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY' ) as $constant ) {
 			if ( defined( $constant ) ) {
-				$material .= constant( $constant );
+				$values[] = (string) constant( $constant );
 			}
 		}
 
-		return hash( 'sha256', '' !== $material ? $material : wp_salt( 'auth' ), true );
+		$all    = implode( '', $values );
+		$secret = implode( '', self::without_placeholders( $values ) );
+		$salt   = wp_salt( 'auth' );
+		$keys   = array( hash( 'sha256', '' !== $secret ? $secret : $salt, true ) );
+		if ( $all !== $secret ) {
+			$keys[] = hash( 'sha256', '' !== $all ? $all : $salt, true );
+		}
+		return $keys;
+	}
+
+	/**
+	 * Drop the sample text of wp-config-sample.php. It is the same on every
+	 * site that never replaced it, so it protects nothing.
+	 *
+	 * @param string[] $values Security keys.
+	 * @return string[]
+	 */
+	private static function without_placeholders( array $values ): array {
+		return array_values( array_filter( $values, static fn( string $value ): bool => '' !== $value && 'put your unique phrase here' !== $value ) );
 	}
 }

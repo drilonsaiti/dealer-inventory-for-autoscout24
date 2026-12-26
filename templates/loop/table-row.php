@@ -26,7 +26,7 @@ $dinv_image  = $vehicle['images'][0] ?? null;
 	<?php if ( isset( $dinv_fields['image'] ) ) : ?>
 		<td class="dinv-table__image">
 			<?php if ( $dinv_image ) : ?>
-				<img src="<?php echo esc_url( $dinv_image['src'] ); ?>" alt="" loading="lazy" decoding="async" width="160" height="120">
+				<img src="<?php echo esc_url( $dinv_image['src'] ); ?>"<?php echo '' !== $dinv_image['srcset'] ? ' srcset="' . esc_attr( $dinv_image['srcset'] ) . '" sizes="96px"' : ''; ?> alt="" loading="lazy" decoding="async" width="160" height="120">
 			<?php endif; ?>
 		</td>
 	<?php endif; ?>

@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/autoscout24-inventory-plugin.iml" filepath="$PROJECT_DIR$/.idea/autoscout24-inventory-plugin.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/dealer-inventory-for-autoscout24.iml" filepath="$PROJECT_DIR$/.idea/dealer-inventory-for-autoscout24.iml" />
     </modules>
   </component>
 </project>

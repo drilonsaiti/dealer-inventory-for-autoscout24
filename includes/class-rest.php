@@ -35,7 +35,6 @@ final class Rest {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( self::class, 'vehicles' ),
-				'args'                => self::vehicle_args(),
 				'permission_callback' => '__return_true',
 			)
 		);
@@ -68,87 +67,6 @@ final class Rest {
 	}
 
 	/**
-	 * Bound browser inputs using the same instance schema as the shortcode.
-	 */
-	private static function vehicle_args(): array {
-		$args = array(
-			'dinv_page'         => array(
-				'type'    => 'integer',
-				'minimum' => 1,
-				'maximum' => PHP_INT_MAX,
-			),
-			'dinv_part'         => array(
-				'type' => 'string',
-				'enum' => array( '', 'items' ),
-			),
-			'dinv_view'         => array(
-				'type' => 'string',
-				'enum' => array( '', 'grid', 'list' ),
-			),
-			'dinv_sort'         => array(
-				'type' => 'string',
-				'enum' => Repository::sort_keys(),
-			),
-			'dinv_locale'       => array(
-				'type'      => 'string',
-				'maxLength' => 32,
-			),
-			'dinv_base'         => array(
-				'type'      => 'string',
-				'maxLength' => 2048,
-			),
-			'v'                 => array(
-				'type'      => 'string',
-				'maxLength' => 64,
-			),
-			'dinv_tree_version' => array(
-				'type'      => 'string',
-				'maxLength' => 64,
-			),
-		);
-		foreach ( Schema::instance_fields() as $attr => $field ) {
-			if ( ! in_array( $field['group'], Shortcode::CLIENT_GROUPS, true ) ) {
-				continue;
-			}
-			$arg = array(
-				'type'      => 'string',
-				'maxLength' => $field['max_length'] ?? 2048,
-			);
-			switch ( $field['type'] ) {
-				case 'int':
-					$arg = array(
-						'type'    => 'integer',
-						'minimum' => $field['min'] ?? 0,
-						'maximum' => $field['max'] ?? PHP_INT_MAX,
-					);
-					break;
-				case 'number':
-					$arg = array(
-						'type'    => 'number',
-						'minimum' => 0,
-						'maximum' => PHP_INT_MAX,
-					);
-					break;
-				case 'enum':
-					$arg['enum'] = array_map( 'strval', array_keys( $field['options'] ) );
-					break;
-				case 'filter_value':
-					$arg['maxLength'] = 191;
-					break;
-			}
-			if ( 'version' === $attr ) {
-				$arg['maxLength'] = 80;
-			}
-			$args[ $attr ] = $arg;
-			if ( 'preset' === $field['group'] && ! in_array( $attr, array( 'instance', 'query' ), true ) ) {
-				$args[ 'dinv_' . $attr ] = $arg;
-			}
-		}
-		$args['dinv_per_page'] = $args['per_page'];
-		return $args;
-	}
-
-	/**
 	 * Filtered, sorted and paginated vehicles as rendered HTML, plus make /
 	 * model counts for the new filter state.
 	 *
@@ -160,42 +78,39 @@ final class Rest {
 	 * @param WP_REST_Request $request Request.
 	 */
 	public static function vehicles( WP_REST_Request $request ): WP_REST_Response {
-		$params = $request->get_query_params();
+		// Only plain values: "?dinv_page[]=1" would otherwise cause PHP warnings.
+		$params = array_filter( $request->get_query_params(), 'is_scalar' );
 
-		$locale   = preg_replace( '/[^A-Za-z_]/', '', is_string( $params['dinv_locale'] ?? null ) ? $params['dinv_locale'] : '' );
-		$switched = self::switch_locale( $locale );
-		$language = static fn() => I18n::two_letter( $locale );
-		if ( $switched ) {
-			add_filter( 'dinv_current_language', $language );
-		}
-		$base     = Shortcode::sanitize_base_url( is_string( $params['dinv_base'] ?? null ) ? $params['dinv_base'] : '' );
-		$previous = Detail::set_context_base( $base );
+		// Render in the visitor's language (multilingual sites pass the page locale).
+		$switched = self::switch_locale( (string) ( $params['dinv_locale'] ?? '' ) );
 		try {
-			return self::render_vehicles( $params, $base );
+			return self::vehicles_response( $params );
 		} finally {
-			Detail::set_context_base( $previous );
 			if ( $switched ) {
-				remove_filter( 'dinv_current_language', $language );
 				restore_previous_locale();
 			}
 		}
 	}
 
 	/**
-	 * Render the response in the current locale.
+	 * Response of the vehicles endpoint in the current locale.
 	 *
-	 * @param array  $params Query parameters.
-	 * @param string $base   Inventory page path and query.
+	 * @param array<string, scalar> $params Query parameters.
 	 */
-	private static function render_vehicles( array $params, string $base ): WP_REST_Response {
+	private static function vehicles_response( array $params ): WP_REST_Response {
 		// Settings of the instance (only groups the browser may send).
 		$atts = array();
 		foreach ( Schema::instance_fields() as $attr => $field ) {
-			if ( in_array( $field['group'], Shortcode::CLIENT_GROUPS, true ) && isset( $params[ $attr ] ) && is_scalar( $params[ $attr ] ) ) {
+			if ( in_array( $field['group'], Shortcode::CLIENT_GROUPS, true ) && isset( $params[ $attr ] ) ) {
 				$atts[ $attr ] = wp_unslash( (string) $params[ $attr ] );
 			}
 		}
 		$config = Schema::resolve( $atts );
+
+		$base = Shortcode::sanitize_base_url( (string) wp_unslash( $params['dinv_base'] ?? '' ) );
+		if ( '' !== $base ) {
+			Detail::set_context_base( (string) strtok( $base, '?' ) );
+		}
 
 		$inventory = new Inventory( $config, $params, '', $config['url_state'] ? $base : '', true );
 		$results   = $inventory->results;
@@ -215,17 +130,12 @@ final class Rest {
 		);
 		if ( ! $items && $inventory->shows_make_control() ) {
 			$data['facets'] = $inventory->facets();
-			$tree_version   = Sync::cache_version();
-			if ( ( $params['dinv_tree_version'] ?? '' ) !== $tree_version ) {
-				$data['tree']        = Repository::make_tree();
-				$data['treeVersion'] = $tree_version;
-			}
 		}
 		if ( ! $items && $config['show_filters'] ) {
 			$data['choices'] = (object) array_map( static fn( $counts ) => (object) $counts, $inventory->choice_counts() );
 		}
 
-		return self::response( $data, ( $params['v'] ?? '' ) === Sync::cache_version() );
+		return self::response( $data, (string) ( $params['v'] ?? '' ) === Sync::cache_version() );
 	}
 
 	/**
@@ -235,12 +145,14 @@ final class Rest {
 	 * @return bool Whether the locale was switched.
 	 */
 	private static function switch_locale( string $locale ): bool {
+		$locale = preg_replace( '/[^A-Za-z_]/', '', $locale );
 		if ( '' === $locale || determine_locale() === $locale ) {
 			return false;
 		}
 		if ( 'en_US' !== $locale && ! in_array( $locale, get_available_languages(), true ) ) {
 			return false;
 		}
+		add_filter( 'dinv_current_language', static fn() => I18n::two_letter( $locale ) );
 		return switch_to_locale( $locale );
 	}
 

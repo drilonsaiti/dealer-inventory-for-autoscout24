@@ -41,7 +41,7 @@ final class Format {
 			return $filtered;
 		}
 
-		$formatter = class_exists( '\NumberFormatter' ) ? self::formatter( \NumberFormatter::CURRENCY ) : null;
+		$formatter = self::formatter( 'currency' );
 		if ( $formatter ) {
 			$formatted = $formatter->formatCurrency( $amount, $currency );
 			if ( is_string( $formatted ) && '' !== $formatted ) {
@@ -59,7 +59,7 @@ final class Format {
 	 * @param int $value Value.
 	 */
 	public static function integer( int $value ): string {
-		$formatter = class_exists( '\NumberFormatter' ) ? self::formatter( \NumberFormatter::DECIMAL ) : null;
+		$formatter = self::formatter( 'decimal' );
 		if ( $formatter ) {
 			$formatted = $formatter->format( $value );
 			if ( is_string( $formatted ) && '' !== $formatted ) {
@@ -165,16 +165,23 @@ final class Format {
 	}
 
 	/**
-	 * Cached intl formatter for the current locale.
+	 * Cached intl formatter for the current locale (null without intl).
 	 *
-	 * @param int $style NumberFormatter style.
+	 * The style is a name, not a \NumberFormatter constant: reading a constant
+	 * of a missing class is a fatal error, and many hosts have no intl.
+	 *
+	 * @param string $style "currency" or "decimal".
 	 */
-	private static function formatter( int $style ): \NumberFormatter {
+	private static function formatter( string $style ): ?\NumberFormatter {
 		static $formatters = array();
+
+		if ( ! class_exists( '\NumberFormatter' ) ) {
+			return null;
+		}
 
 		$key = determine_locale() . '|' . $style;
 		if ( ! array_key_exists( $key, $formatters ) ) {
-			$formatter = new \NumberFormatter( determine_locale(), $style );
+			$formatter = new \NumberFormatter( determine_locale(), 'currency' === $style ? \NumberFormatter::CURRENCY : \NumberFormatter::DECIMAL );
 			$formatter->setAttribute( \NumberFormatter::MIN_FRACTION_DIGITS, 0 );
 			$formatter->setAttribute( \NumberFormatter::MAX_FRACTION_DIGITS, 0 );
 			$formatters[ $key ] = $formatter;

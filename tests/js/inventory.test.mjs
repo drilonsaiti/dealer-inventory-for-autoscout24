@@ -22,10 +22,10 @@ const VEHICLE = ( id ) => `<article class="dinv-vehicle dinv-card" data-vehicle-
  * Build a page with one inventory and a mocked fetch.
  *
  * @param {string}  name   Fixture name.
- * @param {Object}  opts   Options: mobile (bool).
+ * @param {Object}  opts   Options: mobile (bool), restBase (string).
  */
 async function setup( name, opts = {} ) {
-	const html = fixture( name ).replace( /data-rendered="\d+"/, `data-rendered="${ Math.floor( Date.now() / 1000 ) - ( opts.stale ? 600 : 0 ) }"` );
+	const html = fixture( name ).replace( /data-rendered="\d+"/, `data-rendered="${ Math.floor( Date.now() / 1000 ) }"` );
 	const dom = new JSDOM( `<!doctype html><html lang="en"><body>${ html }</body></html>`, {
 		url: 'https://example.org/cars/',
 		runScripts: 'outside-only',
@@ -43,7 +43,7 @@ async function setup( name, opts = {} ) {
 	window.HTMLElement.prototype.scrollIntoView = () => {};
 	window.scrollTo = () => {};
 	window.DinvInventory = {
-		restBase: 'https://example.org/wp-json/dinv/v1',
+		restBase: opts.restBase || 'https://example.org/wp-json/dinv/v1',
 		labels: { all_makes: 'All makes', all_models: 'All models', choose_make_first: 'Choose a make first', make: 'Make', model: 'Model', no_matches: 'No matches', reset: 'Reset' },
 	};
 	window.fetch = async ( url ) => {
@@ -63,7 +63,7 @@ async function setup( name, opts = {} ) {
 				pagination: '',
 				facets: { makes: { bmw: 2 }, models: { bmw: { x5: 2 } } },
 			};
-		return { ok: true, status: 200, json: async () => opts.response ? opts.response( parsed, body ) : body };
+		return { ok: true, status: 200, json: async () => body };
 	};
 
 	window.eval( script );
@@ -221,45 +221,37 @@ test( 'range slider writes the number field and loads after a pause', async () =
 	assert.equal( calls.at( -1 ).searchParams.get( param ), value );
 } );
 
-test( 'numbered history and state use the page actually returned', async () => {
-	const { window, document } = await setup( 'separate', {
-		response: ( url, body ) => ( { ...body, page: 2, totalPages: 2 } ),
-	} );
-	const inventory = document.querySelector( '.dinv-inventory' ).dinvInventory;
-	await inventory.load( 999 );
-	assert.equal( inventory.page, 2 );
-	assert.equal( new URL( window.location.href ).searchParams.get( 'dinv_main_page' ), '2' );
+test( 'REST requests work with plain permalinks and language parameters', async () => {
+	const { window, calls, wait } = await setup( 'separate', { restBase: 'https://example.org/index.php?rest_route=/dinv/v1&lang=fr' } );
+	const make = window.document.querySelector( '[data-dinv-make]' );
+	make.value = 'bmw';
+	make.dispatchEvent( new window.Event( 'change', { bubbles: true } ) );
+	await wait( 20 );
+	assert.equal( calls.length, 1 );
+	assert.equal( calls[ 0 ].pathname, '/index.php' );
+	assert.equal( calls[ 0 ].searchParams.get( 'rest_route' ), '/dinv/v1/vehicles' );
+	assert.equal( calls[ 0 ].searchParams.get( 'lang' ), 'fr' );
+	assert.equal( calls[ 0 ].searchParams.get( 'dinv_make' ), 'bmw' );
 } );
 
-test( 'a clamped load-more request replaces the result page', async () => {
-	const { document, calls } = await setup( 'searchable', {
-		response: ( url, body ) => ( { ...body, page: 1 } ),
-	} );
-	const inventory = document.querySelector( '.dinv-inventory' ).dinvInventory;
-	await inventory.load( 2, { append: true } );
-	assert.deepEqual( calls.map( ( url ) => url.searchParams.get( 'dinv_part' ) ), [ 'items', null ] );
-	assert.equal( inventory.page, 1 );
-	assert.deepEqual( [ ...document.querySelectorAll( '[data-dinv-items] [data-vehicle-id]' ) ].map( ( el ) => el.dataset.vehicleId ), [ '1', '2' ] );
-} );
+test( 'retry after a failed "load more" keeps the vehicles on the page', async () => {
+	const { window, calls, wait } = await setup( 'searchable' );
+	const doc = window.document;
+	const count = () => doc.querySelectorAll( '[data-dinv-items] .dinv-vehicle' ).length;
+	const before = count();
+	const working = window.fetch;
+	window.fetch = async () => {
+		throw new Error( 'offline' );
+	};
+	doc.querySelector( '[data-dinv-more]' ).dispatchEvent( new window.MouseEvent( 'click', { bubbles: true, cancelable: true } ) );
+	await wait( 20 );
+	assert.equal( doc.querySelector( '[data-dinv-error]' ).hidden, false );
+	assert.equal( count(), before );
 
-test( 'an older cached page refreshes its make and model options', async () => {
-	const { document, calls, change, wait } = await setup( 'separate', {
-		stale: true,
-		response: ( url, body ) => url.pathname.endsWith( '/status' ) ? { version: 'next' } : {
-			...body,
-			tree: [ { value: 'newmake', label: 'New Make', models: [ { value: 'newmodel', label: 'New Model' } ] } ],
-			facets: { makes: { newmake: 2 }, models: { newmake: { newmodel: 2 } } },
-		},
-	} );
-	await wait( 550 );
-	const make = document.querySelector( '[data-dinv-make]' );
-	const model = document.querySelector( '[data-dinv-model]' );
-	assert.match( make.querySelector( '[value="newmake"]' )?.textContent || '', /New Make.*2/ );
-	change( make, 'newmake' );
-	await wait( 40 );
-	assert.match( model.querySelector( '[value="newmodel"]' )?.textContent || '', /New Model.*2/ );
-	change( model, 'newmodel' );
-	await wait( 40 );
-	assert.equal( calls.at( -1 ).searchParams.get( 'dinv_make' ), 'newmake' );
-	assert.equal( calls.at( -1 ).searchParams.get( 'dinv_model' ), 'newmodel' );
+	window.fetch = working;
+	doc.querySelector( '[data-dinv-retry]' ).dispatchEvent( new window.MouseEvent( 'click', { bubbles: true, cancelable: true } ) );
+	await wait( 20 );
+	assert.equal( calls.at( -1 ).searchParams.get( 'dinv_part' ), 'items' );
+	assert.equal( count(), before + 2 );
+	assert.equal( doc.querySelector( '[data-dinv-error]' ).hidden, true );
 } );

@@ -4,7 +4,7 @@ Tags: car dealer, vehicle inventory, autoscout24, car listings, dealership
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,9 +40,7 @@ Version 1.0 supports **AutoScout24 Switzerland** (autoscout24.ch). The plugin is
 
 **What you need**
 
-PHP intl is optional. Without it, prices use the currency code and WordPress number formatting.
-
-You need API credentials (Client ID and Client Secret) and your Seller ID from AutoScout24. AutoScout24 issues API access to dealers on request; contact your AutoScout24 account manager or customer service.
+API credentials (Client ID and Client Secret) and your Seller ID from AutoScout24. AutoScout24 issues API access to dealers on request; contact your AutoScout24 account manager or customer service.
 
 This plugin is not affiliated with, endorsed by or sponsored by AutoScout24 or SMG Swiss Marketplace Group. AutoScout24 is a trademark of its owner.
 
@@ -107,7 +105,7 @@ Yes. Use the "Vehicle Inventory" widget, or the Shortcode or HTML widget. Elemen
 
 = Does it work with page caching? =
 
-Yes. Interactive inventories check the version when cached HTML is at least five minutes old. If the stock version changed and the visitor has not interacted, the results and filter choices refresh. Static inventories update when the page cache expires or is purged. Anonymous list responses with the current inventory version are cacheable by CDNs.
+Yes. If a cached page is older than the latest synchronization, the list refreshes itself in the background. List requests are cacheable by CDNs because they carry the inventory version.
 
 = Is it multilingual? =
 
@@ -133,12 +131,6 @@ Filters work with the keyboard, focus is always visible, result counts are annou
 
 By default the settings, stored vehicles and logs are kept, so a reinstall works without entering the credentials again. To remove everything, set **Synchronization → When the plugin is deleted** to "Remove everything" before deleting. Scheduled events and caches are always removed.
 
-= What happens when synchronization fails? =
-
-Incomplete listing downloads and failed vehicle writes retain the previous set of visible vehicles. An explicitly empty, complete stock download hides all vehicles. An incomplete warranty download keeps the previous warranty flags. The database checks the sync lease as it writes vehicles, warranty flags, seller details and sync status. A worker that resumes after takeover cannot overwrite its successor?s data.
-
-API rate-limit errors record Retry-After when available. The normal sync schedule continues. Diagnostic logs redact named credential fields and can include error text supplied by AutoScout24.
-
 == Screenshots ==
 
 1. Card layout with filters above the results.
@@ -151,6 +143,17 @@ API rate-limit errors record Retry-After when available. The normal sync schedul
 8. Shortcode builder with live preview.
 
 == Changelog ==
+
+= 1.1.1 =
+* Fixed: stocks of exactly 20, 40, 60 … vehicles (and small stocks with a fast connection) could not be synchronized ("Another synchronization took over").
+* Fixed: an empty or incomplete answer from AutoScout24, or a failed database write, hid all or some vehicles.
+* Fixed: vehicles with characters such as ★ or ✔ in the title had a detail page that redirected forever.
+* Fixed: fatal error on servers without the PHP intl extension.
+* Fixed: filters did not work with plain permalinks or when a language plugin adds a parameter to the REST URL.
+* Fixed: "Try again" after a failed "Show more" removed vehicles from the page. Vehicles whose details cannot be loaded no longer block the others.
+* Responsive: detail pages were wider than the phone screen; the table layout lost its photos and cut off prices; narrow theme columns; smaller phone padding; no zoom on input fields on iPhones; admin screens on phones.
+* Performance: gallery thumbnails load small images. Pages without an inventory skip the block parser.
+* Security: hostile number filters no longer cause database errors. The saved Client Secret can be deleted. Sample security keys are never used for encryption. Vehicles sold more than 90 days ago are deleted.
 
 = 1.1.0 =
 * New: layouts (cards, compact grid, list, table), columns per breakpoint, grid / list switch.
@@ -182,6 +185,9 @@ API rate-limit errors record Retry-After when available. The normal sync schedul
 * German, Swiss German, Austrian German, French and Italian translations.
 
 == Upgrade Notice ==
+
+= 1.1.1 =
+Important fixes: some stock sizes could not be synchronized, and an incomplete API answer could hide all vehicles.
 
 = 1.1.0 =
 Adds layouts, detail pages, a block and an Elementor widget. Existing settings are migrated automatically. Deleting the plugin now keeps its data unless you choose otherwise.

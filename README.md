@@ -49,13 +49,13 @@ Show your AutoScout24 vehicle stock on your own WordPress site. The listings are
 - **Design without code:**
   - Presets (Classic, Minimal, Premium dark, Compact) or "Use theme styles".
   - Colors, radius, spacing and shadows, with a live preview.
-  - The preset tests check text contrast at 4.5:1 and focus indicators against the tested backgrounds at 3:1.
+  - All presets meet WCAG 2.2 AA contrast.
 - **Works in every editor:** a Gutenberg block, an Elementor widget and a shortcode with a visual builder. Every option has a site-wide default, and each inventory can override it.
 - **Multilingual:** interface in English, German (DE, AT, CH), French and Italian. Works with WPML, Polylang and TranslatePress. Prices and units are formatted for the visitor's language (`CHF 59’900`, `59.900 €`, PS / ch / CV / kW).
 - **Fast:**
   - The list is rendered on the server from the local table.
   - Assets load only on pages with an inventory, and static blocks load no JavaScript.
-  - Anonymous list requests carrying the current inventory version are cacheable by CDNs.
+  - List requests are cacheable by CDNs, and pages cached by a page cache refresh themselves after a sync.
 - **Accessible:**
   - Everything works with the keyboard, and result counts are announced to screen readers.
   - The mobile filter panel is a proper dialog, and the make/model search is an ARIA combobox.
@@ -68,7 +68,6 @@ Show your AutoScout24 vehicle stock on your own WordPress site. The listings are
 - WordPress 6.5 or newer
 - PHP 8.1 or newer (tested on 8.1 to 8.4)
 - API access to AutoScout24 Switzerland: Client ID, Client Secret and your Seller ID
-- PHP intl is optional. Without it, prices use the currency code and WordPress number formatting. Whole numbers also use WordPress formatting.
 - Optional: Elementor, for the Elementor widget
 
 ## Installation
@@ -169,23 +168,22 @@ Sold vehicles return a 404. Filtered result pages are marked `noindex`, and pagi
 | `images.autoscout24.ch` | When a visitor sees a vehicle photo. The photo is loaded by the visitor's browser. | The visitor's IP address and browser information, as with any embedded image |
 | `www.autoscout24.ch` | Only when a visitor clicks a link to a listing or to the dealer profile | — |
 
-Sync requests contain dealer account information. Loading embedded vehicle photos connects the visitor's browser directly to the AutoScout24 image server. The plugin includes no tracking or analytics. It adds suggested text for your privacy policy under **Settings → Privacy**.
+The plugin sends no data about visitors to AutoScout24 or to anyone else, and it has no tracking or analytics. It adds suggested text for your privacy policy under **Settings → Privacy**.
 
 ## Security
 
 - **Credentials:**
   - The Client Secret and the cached access token are encrypted in the database with AES-256-GCM, using a key derived from your WordPress security salts.
-  - The admin password field stays empty after saving. The logger redacts named credential fields in structured context. Diagnostic messages can include descriptions and field messages supplied by AutoScout24.
-  - Credentials configured in `wp-config.php` take precedence over saved values. A cached access token uses encrypted storage.
+  - The secret is never shown again in the admin and never written to logs.
+  - You can keep credentials out of the database entirely with the `wp-config.php` constants.
+  - The stored secret can be deleted under **Connection**. Note that deleting the plugin keeps the (encrypted) secret unless *Remove everything* is selected.
 - **Admin actions:** every action requires the `manage_options` capability and a valid nonce. There are no AJAX endpoints for logged-out users.
-- **Public REST API:** the routes under `dinv/v1` are read-only and serve only data that is already public on the page. List requests validate supported query parameters, accept up to 48 vehicles per page and clamp page numbers to the available results. Embedded inventories preserve their configured presets. The public API serves active stock independently of those presets.
+- **Public REST API:** the routes under `dinv/v1` are read-only and serve only data that is already public on the page. Every parameter is checked against a whitelist or sanitized. Visitors can't change the stored settings, start a sync or widen the filters an inventory has fixed.
 - **Data from AutoScout24 is treated as untrusted:**
-  - Listing fields are normalized for storage. Templates escape text, attributes and URLs for their output contexts.
+  - All fields are sanitized when they're stored and escaped when they're shown.
   - Vehicle descriptions keep only text formatting (paragraphs, lists, bold and italic). Links, images, forms and styles are removed.
-  - Provider photo and dealer links are checked against AutoScout24 hostnames. Local detail links point to the WordPress site.
-- **Database queries:** queries use placeholders for filter and inventory values. Sort expressions come from a fixed whitelist. Schema creation and uninstall use plugin table names derived from the WordPress table prefix.
-
-On an HTTP 429, the API client reports rate limiting and records `Retry-After` when supplied. The next manual or scheduled sync follows the existing schedule.
+  - Photos and links are accepted only from AutoScout24 hosts.
+- **Database queries:** all queries are prepared, and sort columns come from a fixed whitelist.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Please don't open a public issue for security problems.
 
@@ -220,6 +218,7 @@ loop/card.php            loop/grid.php            loop/list.php            loop/
 | `dinv_schema_fields` | Add or change settings |
 | `dinv_providers` | Register another marketplace provider |
 | `dinv_detail_batch_size` | Number of vehicles whose details are downloaded per sync (default 25) |
+| `dinv_prune_inactive_days` | Days after which hidden (sold) vehicles are deleted from the database (default 90, `0` keeps them) |
 
 ### Actions
 
@@ -246,7 +245,7 @@ AutoScout24 API ──(WP-Cron sync)──▶ wp_dinv_vehicles ──▶ block /
 | --- | --- |
 | `includes/class-schema.php` | Defines every setting once: type, default, allowed values and scope. The admin screens, shortcode attributes, block, Elementor widget and builder are all generated from it. Precedence: inventory attribute, then site-wide setting, then default. |
 | `includes/class-inventory.php` | Combines an inventory's configuration with the visitor's request. Shortcodes and REST requests both use it, so they produce the same markup. |
-| `includes/class-sync.php`, `includes/providers/` | Each sync inventory write checks the current lease in the database statement. A worker that resumes after takeover cannot change vehicles or publish its sync status. This directory also contains the marketplace API clients (the `Provider` interface and `AutoScout24_CH`). |
+| `includes/class-sync.php`, `includes/providers/` | The sync (with a lock, so two runs never overlap) and the marketplace API clients (the `Provider` interface and `AutoScout24_CH`). |
 | `includes/class-repository.php` | The local vehicles table, search, facets and the public cache. |
 | `includes/class-detail.php` | Detail pages: rewrite endpoint, SEO tags, JSON-LD and the sitemap provider. |
 | `public/js/inventory.js` | Dependency-free progressive enhancement. |
@@ -259,7 +258,7 @@ Schema changes are applied by versioned, repeatable migrations (`includes/class-
 No. Visitors only read the local copy. Only the photos come from the AutoScout24 image server.
 
 **Does it work with page caching and CDNs?**
-Yes. On interactive inventories, JavaScript checks the version when the rendered page is at least five minutes old. If the version changed and the visitor has not interacted, it refreshes the results and filter choices. Static inventories update when the page cache expires or is purged.
+Yes. If a cached page is older than the latest sync, the list refreshes itself in the background.
 
 **Will Germany, Austria or Italy be supported?**
 Those markets use a different AutoScout24 API. The plugin is prepared for more markets, but support depends on access to those APIs.
@@ -304,7 +303,8 @@ composer test
 - the REST endpoints;
 - detail pages and JSON-LD;
 - WCAG contrast of the design presets;
-- uninstall.
+- uninstall;
+- complete synchronizations against a fake API, including broken answers.
 
 The JavaScript fixtures in `tests/js/fixtures/` are generated from the real templates. To regenerate them, run `wp eval-file tests/js/build-fixtures.php` on a site with vehicles.
 

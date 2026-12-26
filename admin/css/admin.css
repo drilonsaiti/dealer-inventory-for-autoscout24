@@ -253,6 +253,18 @@
     min-width: 760px;
 }
 
+.dinv-admin__scroll {
+    overflow-x: auto;
+}
+
+.dinv-param-table {
+    min-width: 640px;
+}
+
+.dinv-admin :is(select, input[type="text"], input[type="url"], input[type="password"]) {
+    max-width: 100%;
+}
+
 .dinv-list {
     margin: 0 0 0 18px;
 }
@@ -485,7 +497,7 @@
     }
 
     .dinv-admin__design-layout {
-        grid-template-columns:1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .dinv-admin__preview-column {
@@ -495,11 +507,21 @@
 
 @media (max-width: 900px) {
     .dinv-admin__grid {
-        grid-template-columns:1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .dinv-admin__grid > .dinv-admin__card + .dinv-admin__card {
         margin-top: 0;
+    }
+}
+
+/* WordPress stacks the cells of a settings table here, but the table itself
+   still grows with its longest select. */
+@media (max-width: 782px) {
+    .dinv-admin .form-table,
+    .dinv-admin .form-table tbody,
+    .dinv-admin .form-table tr {
+        display: block;
     }
 }
 

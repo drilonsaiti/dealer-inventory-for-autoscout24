@@ -91,8 +91,11 @@ final class Assets {
 		$content = $post instanceof \WP_Post ? (string) $post->post_content : '';
 		$configs = array();
 
-		foreach ( self::find_blocks( parse_blocks( $content ) ) as $attributes ) {
-			$configs[] = Schema::resolve( Block::to_atts( $attributes ) );
+		// Parsing blocks is slow on long pages, so only do it when the block is there.
+		if ( str_contains( $content, '<!-- wp:' . Block::NAME ) ) {
+			foreach ( self::find_blocks( parse_blocks( $content ) ) as $attributes ) {
+				$configs[] = Schema::resolve( Block::to_atts( $attributes ) );
+			}
 		}
 
 		$haystack = $content . "\n" . (string) get_post_meta( $post_id, '_elementor_data', true );

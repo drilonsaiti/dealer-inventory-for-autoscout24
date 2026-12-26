@@ -2,7 +2,7 @@
 # This file is distributed under the GPL-2.0-or-later.
 msgid ""
 msgstr ""
-"Project-Id-Version: Dealer Inventory for AutoScout24 1.1.0\n"
+"Project-Id-Version: Dealer Inventory for AutoScout24 1.1.1\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/repo\n"
 "POT-Creation-Date: 2026-10-02T19:14:52+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
@@ -2227,4 +2227,28 @@ msgstr ""
 #: blocks/inventory/block.json
 msgctxt "block keyword"
 msgid "dealer"
+msgstr ""
+
+#: includes/class-sync.php
+msgid "The vehicles could not be saved in the database. No vehicles were hidden."
+msgstr ""
+
+#: includes/providers/class-autoscout24-ch.php
+msgid "AutoScout24 returned an incomplete answer. No vehicles were hidden."
+msgstr ""
+
+#: includes/class-admin.php
+msgid "The Client Secret was not saved because this server cannot encrypt it (OpenSSL is missing). Define DINV_CLIENT_SECRET in wp-config.php instead."
+msgstr ""
+
+#: includes/class-admin.php
+msgid "Delete the saved Client Secret"
+msgstr ""
+
+#: includes/class-admin.php
+msgid "Delete the saved Client Secret? The synchronization stops until you enter a new one."
+msgstr ""
+
+#: includes/class-admin.php
+msgid "The saved Client Secret was deleted."
 msgstr ""

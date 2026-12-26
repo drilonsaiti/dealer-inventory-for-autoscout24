@@ -47,13 +47,6 @@ final class Repository {
 	private static ?array $cache = null;
 
 	/**
-	 * Inventory generation captured before rebuilding any parts.
-	 *
-	 * @var int|null
-	 */
-	private static ?int $cache_generation = null;
-
-	/**
 	 * The request copy has parts that are not stored yet.
 	 *
 	 * @var bool
@@ -161,7 +154,7 @@ final class Repository {
 	/**
 	 * Create or update both plugin tables (dbDelta is idempotent).
 	 */
-	public static function create_tables(): bool {
+	public static function create_tables(): void {
 		global $wpdb;
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
@@ -169,7 +162,8 @@ final class Repository {
 		$vehicles = self::vehicles_table();
 		$logs     = Logger::table();
 
-		$vehicle_sql = "CREATE TABLE {$vehicles} (
+		dbDelta(
+			"CREATE TABLE {$vehicles} (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			connection_id VARCHAR(40) NOT NULL DEFAULT 'default',
 			external_id BIGINT UNSIGNED NOT NULL,
@@ -223,9 +217,11 @@ final class Repository {
 			KEY fuel (fuel_type),
 			KEY body_type (body_type),
 			KEY created (created_at)
-		) {$charset};";
+		) {$charset};"
+		);
 
-		$log_sql = "CREATE TABLE {$logs} (
+		dbDelta(
+			"CREATE TABLE {$logs} (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			level VARCHAR(20) NOT NULL,
 			event VARCHAR(80) NOT NULL,
@@ -235,49 +231,8 @@ final class Repository {
 			PRIMARY KEY  (id),
 			KEY created_at (created_at),
 			KEY event (event)
-		) {$charset};";
-
-		// dbDelta reports planned changes even when a statement failed. Inspect the real schema.
-		$vehicle_columns = array_merge( array_keys( self::FORMATS ), array( 'id', 'has_warranty', 'detail_json', 'equipment_json', 'detail_synced_at' ) );
-		$schemas         = array(
-			$logs     => array( $log_sql, array( 'id', 'level', 'event', 'message', 'context', 'created_at' ), array( 'PRIMARY', 'created_at', 'event' ) ),
-			$vehicles => array( $vehicle_sql, $vehicle_columns, array( 'PRIMARY', 'connection_external', 'connection_status', 'make_model', 'price', 'mileage', 'reg_year', 'fuel', 'body_type', 'created' ) ),
+		) {$charset};"
 		);
-		foreach ( $schemas as $table => list( $sql, $columns, $indexes ) ) {
-			dbDelta( $sql );
-			if ( '' !== $wpdb->last_error ) {
-				return false;
-			}
-			$actual = $wpdb->get_col( $wpdb->prepare( 'SHOW COLUMNS FROM %i', $table ) );
-			if ( array_diff( $columns, $actual ) ) {
-				return false;
-			}
-			$keys = $wpdb->get_col( $wpdb->prepare( 'SHOW INDEX FROM %i', $table ), 2 );
-			if ( array_diff( $indexes, $keys ) ) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/**
-	 * Execute a prepared mutation. Sync writes read and lock the current
-	 * lease in this statement, including when wpdb retries a lost connection.
-	 *
-	 * @param string          $sql    Prepared SQL ending in a WHERE condition.
-	 * @param Sync_Lease|null $lease  Sync lease, when writing for a worker.
-	 * @param string          $suffix Fixed ON DUPLICATE KEY clause for inserts.
-	 * @return int|bool wpdb query result.
-	 */
-	private static function write( string $sql, ?Sync_Lease $lease, string $suffix = '' ): int|bool {
-		global $wpdb;
-		if ( $lease ) {
-			$sql .= ' AND ' . $lease->predicate();
-		}
-		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Callers prepare all identifiers and values. The suffix uses only FORMATS column names.
-		$result = $wpdb->query( $sql . $suffix );
-		$lease?->check_result( $result );
-		return $result;
 	}
 
 	/**
@@ -287,12 +242,11 @@ final class Repository {
 	 * so one API page costs one query instead of a SELECT plus a write per
 	 * vehicle. created_at is only written on first insert.
 	 *
-	 * @param array[]         $rows  Normalized rows with source_order set.
-	 * @param string          $batch Sync batch id.
-	 * @param bool            $stage Keep current visibility until the complete batch is published.
-	 * @param Sync_Lease|null $lease Current sync lease.
+	 * @param array[] $rows  Normalized rows with source_order set.
+	 * @param string  $batch Sync batch id.
+	 * @return bool False when the database refused the rows.
 	 */
-	public static function upsert_rows( array $rows, string $batch, bool $stage = false, ?Sync_Lease $lease = null ): bool {
+	public static function upsert_rows( array $rows, string $batch ): bool {
 		global $wpdb;
 
 		if ( ! $rows ) {
@@ -305,7 +259,7 @@ final class Repository {
 		$params  = array();
 
 		foreach ( $rows as $row ) {
-			$row['status']     = $stage ? 'inactive' : 'active';
+			$row['status']     = 'active';
 			$row['sync_batch'] = $batch;
 			$row['created_at'] = $now;
 			$row['updated_at'] = $now;
@@ -313,62 +267,81 @@ final class Repository {
 
 			$placeholders = array();
 			foreach ( $columns as $column ) {
-				$value       = $row[ $column ] ?? null;
-				$placeholder = 'NULL';
-				if ( null !== $value ) {
-					$placeholder = self::FORMATS[ $column ];
-					$params[]    = $value;
+				$value = $row[ $column ] ?? null;
+				if ( null === $value ) {
+					$placeholders[] = 'NULL';
+					continue;
 				}
-				// The first SELECT names the columns of the derived batch.
-				$placeholders[] = ! $tuples ? $placeholder . ' AS ' . $column : $placeholder;
+				$placeholders[] = self::FORMATS[ $column ];
+				$params[]       = $value;
 			}
-			$tuples[] = 'SELECT ' . implode( ',', $placeholders );
+			$tuples[] = '(' . implode( ',', $placeholders ) . ')';
 		}
 
 		$updates = array();
 		foreach ( $columns as $column ) {
-			if ( ( $stage && 'status' === $column ) || in_array( $column, array( 'connection_id', 'external_id', 'created_at' ), true ) ) {
+			if ( in_array( $column, array( 'connection_id', 'external_id', 'created_at' ), true ) ) {
 				continue;
 			}
 			$updates[] = "{$column}=VALUES({$column})";
 		}
 
-		$sql = 'INSERT INTO ' . self::vehicles_table() . ' (' . implode( ',', $columns ) . ')'
-			. ' SELECT incoming.* FROM (' . implode( ' UNION ALL ', $tuples ) . ') AS incoming WHERE 1=1';
-		return false !== self::write( $wpdb->prepare( $sql, ...$params ), $lease, ' ON DUPLICATE KEY UPDATE ' . implode( ',', $updates ) );
+		$sql = 'INSERT INTO ' . self::vehicles_table() . ' (' . implode( ',', $columns ) . ') VALUES '
+			. implode( ',', $tuples )
+			. ' ON DUPLICATE KEY UPDATE ' . implode( ',', $updates );
+
+		// Built only from the FORMATS constant and placeholders; values are prepared.
+		return false !== $wpdb->query( $wpdb->prepare( $sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
 	}
 
 	/**
-	 * Publish the completed batch and hide missing vehicles in one statement.
+	 * Mark vehicles that were not part of the latest complete sync as inactive.
 	 *
-	 * @param string          $connection_id Connection id.
-	 * @param string          $batch         Current sync batch id.
-	 * @param Sync_Lease|null $lease Current sync lease.
-	 * @return int|false Number hidden, or false on a database error.
+	 * @param string $connection_id Connection id.
+	 * @param string $batch         Current sync batch id.
+	 * @return int Number of deactivated vehicles.
 	 */
-	public static function deactivate_missing( string $connection_id, string $batch, ?Sync_Lease $lease = null ): int|false {
+	public static function deactivate_missing( string $connection_id, string $batch ): int {
 		global $wpdb;
-		$table   = self::vehicles_table();
-		$missing = $wpdb->get_var(
-			$wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE connection_id=%s AND status='active' AND sync_batch<>%s", $table, $connection_id, $batch )
-		);
-		if ( null === $missing ) {
-			return false;
-		}
-		$updated = self::write(
+		return (int) $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE %i SET status=IF(sync_batch=%s,'active','inactive'), updated_at=%s
-				WHERE connection_id=%s AND ((status='active' AND sync_batch<>%s) OR (status='inactive' AND sync_batch=%s))",
-				$table,
-				$batch,
+				"UPDATE %i SET status='inactive', updated_at=%s WHERE connection_id=%s AND status='active' AND sync_batch<>%s",
+				self::vehicles_table(),
 				current_time( 'mysql', true ),
 				$connection_id,
-				$batch,
 				$batch
-			),
-			$lease
+			)
 		);
-		return false === $updated ? false : (int) $missing;
+	}
+
+	/**
+	 * Delete vehicles that were taken offline long ago, so the table does not
+	 * keep every car the dealer has ever sold.
+	 *
+	 * @param string $connection_id Connection id.
+	 * @return int Number of deleted rows.
+	 */
+	public static function prune_inactive( string $connection_id ): int {
+		global $wpdb;
+
+		/**
+		 * Filters after how many days hidden (sold) vehicles are deleted.
+		 *
+		 * @param int $days Days; 0 keeps them forever.
+		 */
+		$days = (int) apply_filters( 'dinv_prune_inactive_days', 90 );
+		if ( $days < 1 ) {
+			return 0;
+		}
+
+		return (int) $wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM %i WHERE connection_id=%s AND status='inactive' AND updated_at < %s LIMIT 1000",
+				self::vehicles_table(),
+				$connection_id,
+				gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS )
+			)
+		);
 	}
 
 	/**
@@ -423,26 +396,16 @@ final class Repository {
 	 * @param string   $sort        Sort key.
 	 * @param bool     $need_total  Whether the total is needed.
 	 * @param int|null $known_total Total already known to the caller.
-	 * @param bool     $clamp_page Resolve out-of-range public pages before selecting rows.
 	 * @return array{items: array, total: int, page: int, per_page: int, total_pages: int}
 	 */
-	public static function search( array $filters, int $page, int $per_page, string $sort, bool $need_total = true, ?int $known_total = null, bool $clamp_page = false ): array {
+	public static function search( array $filters, int $page, int $per_page, string $sort, bool $need_total = true, ?int $known_total = null ): array {
 		global $wpdb;
 
 		$page     = max( 1, $page );
 		$per_page = max( 1, min( 48, $per_page ) );
+		$offset   = ( $page - 1 ) * $per_page;
 
 		list( $where_sql, $params ) = self::where_sql( $filters );
-
-		if ( $page > 1 && ( $clamp_page || $page > intdiv( PHP_INT_MAX, $per_page ) ) ) {
-			if ( null === $known_total ) {
-				$known_total = self::has_filters( $filters )
-					? self::matching_total( $where_sql, $params )
-					: self::active_total();
-			}
-			$page = min( $page, max( 1, (int) ceil( $known_total / $per_page ) ) );
-		}
-		$offset = ( $page - 1 ) * $per_page;
 
 		// ORDER BY comes from the SORTS whitelist; WHERE uses placeholders only.
 		$order = self::SORTS[ $sort ] ?? self::SORTS['newest'];
@@ -467,7 +430,8 @@ final class Repository {
 			// A short page is the last one: no COUNT query needed.
 			$total = $offset + count( $items );
 		} else {
-			$total = self::matching_total( $where_sql, $params );
+			$count_sql = 'SELECT COUNT(*) FROM ' . self::vehicles_table() . ' WHERE ' . $where_sql;
+			$total     = (int) $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- WHERE built from whitelisted columns and placeholders.
 		}
 
 		return array(
@@ -482,18 +446,6 @@ final class Repository {
 	}
 
 	/**
-	 * Count rows matching the same prepared predicates as the card query.
-	 *
-	 * @param string $where_sql WHERE clause produced by where_sql().
-	 * @param array  $params    Values for its placeholders.
-	 */
-	private static function matching_total( string $where_sql, array $params ): int {
-		global $wpdb;
-		$count_sql = 'SELECT COUNT(*) FROM ' . self::vehicles_table() . ' WHERE ' . $where_sql;
-		return (int) $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- WHERE built from whitelisted columns and placeholders.
-	}
-
-	/**
 	 * Whether any filter is set.
 	 *
 	 * @param array $filters Normalized filters.
@@ -505,26 +457,24 @@ final class Repository {
 	/**
 	 * Replace warranty flags after a complete warranty query succeeded.
 	 *
-	 * @param string          $connection_id Connection id.
-	 * @param int[]           $external_ids  Listings with a warranty.
-	 * @param Sync_Lease|null $lease         Current sync lease.
+	 * @param string $connection_id Connection id.
+	 * @param int[]  $external_ids  Listings with a warranty.
 	 */
-	public static function set_warranty_flags( string $connection_id, array $external_ids, ?Sync_Lease $lease = null ): void {
+	public static function set_warranty_flags( string $connection_id, array $external_ids ): void {
 		global $wpdb;
 
 		$table = self::vehicles_table();
 		$ids   = array_values( array_filter( array_unique( array_map( 'absint', $external_ids ) ) ) );
 
-		self::write( $wpdb->prepare( 'UPDATE %i SET has_warranty=0 WHERE connection_id=%s AND has_warranty=1', $table, $connection_id ), $lease );
+		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET has_warranty=0 WHERE connection_id=%s AND has_warranty=1', $table, $connection_id ) );
 
 		foreach ( array_chunk( $ids, 200 ) as $chunk ) {
 			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
-			self::write(
+			$wpdb->query(
 				$wpdb->prepare(
 					"UPDATE %i SET has_warranty=1 WHERE connection_id=%s AND external_id IN ({$placeholders})", // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One %d per id.
 					...array_merge( array( $table, $connection_id ), $chunk )
-				),
-				$lease
+				)
 			);
 		}
 	}
@@ -685,17 +635,12 @@ final class Repository {
 	 */
 	public static function choice_counts( array $filters, array $targets ): array {
 		global $wpdb;
-		ksort( $filters );
-		$targets = array_values( array_unique( array_intersect( $targets, array_keys( self::CHOICE_COLUMNS ) ) ) );
-		sort( $targets );
-		$key   = hash( 'sha256', (string) wp_json_encode( array( $filters, $targets ) ) );
-		$cache = self::cache_get( 'choice_counts' ) ?? array();
-		if ( isset( $cache[ $key ] ) ) {
-			return $cache[ $key ];
-		}
 		$counts = array();
 
 		foreach ( $targets as $target ) {
+			if ( ! isset( self::CHOICE_COLUMNS[ $target ] ) ) {
+				continue;
+			}
 			list( $column, $group ) = self::CHOICE_COLUMNS[ $target ];
 			$others                 = $filters;
 			unset( $others[ $target ] );
@@ -715,8 +660,6 @@ final class Repository {
 			}
 		}
 
-		$cache[ $key ] = $counts;
-		self::cache_set( 'choice_counts', array_slice( $cache, -32, null, true ) );
 		return $counts;
 	}
 
@@ -747,10 +690,12 @@ final class Repository {
 			}
 		}
 
-		$tree = array_values( $tree );
-		usort( $tree, static fn( $a, $b ) => strnatcasecmp( $a['label'], $b['label'] ) );
+		// Without accents, so "Škoda" is listed under S and not after "VW".
+		$by_label = static fn( array $a, array $b ): int => strnatcasecmp( remove_accents( $a['label'] ), remove_accents( $b['label'] ) );
+		$tree     = array_values( $tree );
+		usort( $tree, $by_label );
 		foreach ( $tree as &$make ) {
-			usort( $make['models'], static fn( $a, $b ) => strnatcasecmp( $a['label'], $b['label'] ) );
+			usort( $make['models'], $by_label );
 		}
 		unset( $make );
 
@@ -804,23 +749,45 @@ final class Repository {
 	/**
 	 * Store normalized detail data (description, specs, equipment).
 	 *
-	 * @param string          $connection_id Connection id.
-	 * @param int             $external_id   Listing id.
-	 * @param array           $detail        Normalized detail data.
-	 * @param Sync_Lease|null $lease         Current sync lease.
+	 * @param string $connection_id Connection id.
+	 * @param int    $external_id   Listing id.
+	 * @param array  $detail        Normalized detail data.
 	 */
-	public static function store_details( string $connection_id, int $external_id, array $detail, ?Sync_Lease $lease = null ): void {
+	public static function store_details( string $connection_id, int $external_id, array $detail ): void {
 		global $wpdb;
-		self::write(
-			$wpdb->prepare(
-				'UPDATE %i SET detail_json=%s, detail_synced_at=%s WHERE connection_id=%s AND external_id=%d',
-				self::vehicles_table(),
-				(string) wp_json_encode( $detail ),
-				current_time( 'mysql', true ),
-				$connection_id,
-				$external_id
+		$wpdb->update(
+			self::vehicles_table(),
+			array(
+				'detail_json'      => (string) wp_json_encode( $detail ),
+				'detail_synced_at' => current_time( 'mysql', true ),
 			),
-			$lease
+			array(
+				'connection_id' => $connection_id,
+				'external_id'   => $external_id,
+			),
+			array( '%s', '%s' ),
+			array( '%s', '%d' )
+		);
+	}
+
+	/**
+	 * Ask for the details of a vehicle again in one day (after an error).
+	 * Details that are already stored stay as they are.
+	 *
+	 * @param string $connection_id Connection id.
+	 * @param int    $external_id   Listing id.
+	 */
+	public static function postpone_details( string $connection_id, int $external_id ): void {
+		global $wpdb;
+		$wpdb->update(
+			self::vehicles_table(),
+			array( 'detail_synced_at' => gmdate( 'Y-m-d H:i:s', time() - WEEK_IN_SECONDS + DAY_IN_SECONDS ) ),
+			array(
+				'connection_id' => $connection_id,
+				'external_id'   => $external_id,
+			),
+			array( '%s' ),
+			array( '%s', '%d' )
 		);
 	}
 
@@ -908,9 +875,8 @@ final class Repository {
 	 * Clear cached filter metadata.
 	 */
 	public static function invalidate_public_cache(): void {
-		self::$cache            = null;
-		self::$cache_generation = null;
-		self::$cache_dirty      = false;
+		self::$cache       = array();
+		self::$cache_dirty = false;
 		delete_option( self::CACHE_OPTION );
 		foreach ( self::LEGACY_TRANSIENTS as $transient ) {
 			delete_transient( $transient );
@@ -947,12 +913,9 @@ final class Repository {
 	 * @return mixed Null when missing.
 	 */
 	private static function cache_get( string $part ) {
-		$generation = Sync::version();
-		if ( null === self::$cache || $generation !== self::$cache_generation ) {
-			$stored                 = get_option( self::CACHE_OPTION );
-			self::$cache_generation = $generation;
-			self::$cache_dirty      = false;
-			self::$cache            = ( $stored['generation'] ?? null ) === $generation && is_array( $stored['data'] ?? null ) ? $stored['data'] : array();
+		if ( null === self::$cache ) {
+			$stored      = get_option( self::CACHE_OPTION );
+			self::$cache = is_array( $stored ) ? $stored : array();
 		}
 		return self::$cache[ $part ] ?? null;
 	}
@@ -980,42 +943,10 @@ final class Repository {
 	 * Store rebuilt cache parts.
 	 */
 	public static function save_public_cache(): void {
-		if ( ! self::$cache_dirty ) {
-			return;
+		if ( self::$cache_dirty && is_array( self::$cache ) ) {
+			update_option( self::CACHE_OPTION, self::$cache, false );
 		}
 		self::$cache_dirty = false;
-		$stats             = get_option( 'dinv_sync_stats' );
-		$generation        = (int) ( $stats['version'] ?? 0 );
-		if ( self::$cache_generation !== $generation ) {
-			return;
-		}
-		$envelope = array(
-			'generation' => self::$cache_generation,
-			'data'       => self::$cache,
-		);
-		// A long-running request can retain stale alloptions. Check the persisted
-		// stats in the write itself so it cannot replace a newer warmed cache.
-		global $wpdb;
-		$wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO %i (option_name, option_value, autoload)
-				SELECT %s, %s, 'no' FROM DUAL
-				WHERE COALESCE((SELECT option_value FROM %i WHERE option_name=%s), '') = %s
-				ON DUPLICATE KEY UPDATE option_value=VALUES(option_value), autoload='no'",
-				$wpdb->options,
-				self::CACHE_OPTION,
-				maybe_serialize( $envelope ),
-				$wpdb->options,
-				'dinv_sync_stats',
-				false === $stats ? '' : maybe_serialize( $stats )
-			)
-		);
-		wp_cache_delete( self::CACHE_OPTION, 'options' );
-		$missing = wp_cache_get( 'notoptions', 'options' );
-		if ( isset( $missing[ self::CACHE_OPTION ] ) ) {
-			unset( $missing[ self::CACHE_OPTION ] );
-			wp_cache_set( 'notoptions', $missing, 'options' );
-		}
 	}
 
 	/**
@@ -1099,7 +1030,7 @@ final class Repository {
 		foreach ( $numeric as $filter => $rule ) {
 			if ( isset( $filters[ $filter ] ) && '' !== (string) $filters[ $filter ] && is_numeric( $filters[ $filter ] ) ) {
 				$value = (float) $filters[ $filter ];
-				if ( is_finite( $value ) && $value >= 0 ) {
+				if ( $value >= 0 && is_finite( $value ) ) {
 					$clauses[] = $rule[0] . $rule[1] . '%f';
 					$params[]  = $value;
 				}

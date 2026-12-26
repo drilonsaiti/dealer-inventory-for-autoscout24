@@ -1,8 +1,8 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: Dealer Inventory for AutoScout24 1.1.0\n"
-"Report-Msgid-Bugs-To: https://github.com/drilonsaiti/aziri-autoscout24-inventory/issues\n"
+"Project-Id-Version: Dealer Inventory for AutoScout24 1.1.1\n"
+"Report-Msgid-Bugs-To: https://github.com/drilonsaiti/dealer-inventory-for-autoscout24/issues\n"
 "POT-Creation-Date: 2026-10-02T11:30:07+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
@@ -2318,3 +2318,27 @@ msgstr "inventario"
 msgctxt "block keyword"
 msgid "dealer"
 msgstr "concessionario"
+
+#: includes/class-sync.php
+msgid "The vehicles could not be saved in the database. No vehicles were hidden."
+msgstr "Non è stato possibile salvare i veicoli nel database. Nessun veicolo è stato nascosto."
+
+#: includes/providers/class-autoscout24-ch.php
+msgid "AutoScout24 returned an incomplete answer. No vehicles were hidden."
+msgstr "AutoScout24 ha restituito una risposta incompleta. Nessun veicolo è stato nascosto."
+
+#: includes/class-admin.php
+msgid "The Client Secret was not saved because this server cannot encrypt it (OpenSSL is missing). Define DINV_CLIENT_SECRET in wp-config.php instead."
+msgstr "Il Client Secret non è stato salvato perché questo server non può cifrarlo (manca OpenSSL). Definire invece DINV_CLIENT_SECRET in wp-config.php."
+
+#: includes/class-admin.php
+msgid "Delete the saved Client Secret"
+msgstr "Elimina il Client Secret salvato"
+
+#: includes/class-admin.php
+msgid "Delete the saved Client Secret? The synchronization stops until you enter a new one."
+msgstr "Eliminare il Client Secret salvato? La sincronizzazione si ferma finché non se ne inserisce uno nuovo."
+
+#: includes/class-admin.php
+msgid "The saved Client Secret was deleted."
+msgstr "Il Client Secret salvato è stato eliminato."

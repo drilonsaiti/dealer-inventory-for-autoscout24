@@ -53,6 +53,8 @@ final class Detail {
 	 */
 	public static function register(): void {
 		add_action( 'init', array( self::class, 'add_endpoint' ), 5 );
+		// WordPress forgets all endpoints when a script changes the permalink structure.
+		add_action( 'permalink_structure_changed', array( self::class, 'add_endpoint' ), 10, 0 );
 		add_action( 'init', array( self::class, 'maybe_flush' ), 99 );
 		add_filter( 'request', array( self::class, 'front_page_request' ) );
 		add_action( 'template_redirect', array( self::class, 'template_redirect' ), 5 );
@@ -183,8 +185,7 @@ final class Detail {
 	 * @param array $vehicle Vehicle row.
 	 */
 	public static function slug( array $vehicle ): string {
-		$title = sanitize_title( Vehicle::title( $vehicle ) );
-		$title = trim( mb_substr( $title, 0, 80 ), '-' );
+		$title = Vehicle::slug( $vehicle );
 		return (int) $vehicle['external_id'] . ( '' !== $title ? '-' . $title : '' );
 	}
 
@@ -193,10 +194,8 @@ final class Detail {
 	 *
 	 * @param string $path Same-site relative path of the inventory page.
 	 */
-	public static function set_context_base( string $path ): string {
-		$previous           = self::$context_base;
-		self::$context_base = Shortcode::sanitize_base_url( $path );
-		return $previous;
+	public static function set_context_base( string $path ): void {
+		self::$context_base = $path;
 	}
 
 	/**
@@ -213,7 +212,7 @@ final class Detail {
 			return '';
 		}
 
-		$page = explode( '#', $page, 2 )[0];
+		$page = strtok( $page, '?#' );
 		$slug = self::slug( $vehicle );
 
 		if ( ! get_option( 'permalink_structure' ) ) {
@@ -221,9 +220,8 @@ final class Detail {
 		}
 
 		// Remove an endpoint the page URL already carries (links rendered on a detail page).
-		$parts = explode( '?', $page, 2 );
-		$page  = (string) preg_replace( '#/' . preg_quote( self::base(), '#' ) . '/[^/]+/?$#', '/', $parts[0] );
-		return user_trailingslashit( trailingslashit( $page ) . self::base() . '/' . $slug ) . ( isset( $parts[1] ) ? '?' . $parts[1] : '' );
+		$page = (string) preg_replace( '#/' . preg_quote( self::base(), '#' ) . '/[^/]+/?$#', '/', $page );
+		return user_trailingslashit( trailingslashit( $page ) . self::base() . '/' . $slug );
 	}
 
 	/**
@@ -242,7 +240,7 @@ final class Detail {
 		}
 
 		if ( '' !== self::$context_base ) {
-			return \WP_Http::make_absolute_url( self::$context_base, home_url( '/' ) );
+			return home_url( self::$context_base );
 		}
 
 		$queried = get_queried_object_id();
@@ -389,7 +387,7 @@ final class Detail {
 			$images[] = array(
 				'src'    => $src,
 				'srcset' => Shortcode::image_srcset( (string) $url ),
-				'thumb'  => $provider->image_url( (string) $url, 240 ),
+				'thumb'  => $provider->image_url( (string) $url, 256 ),
 				'full'   => esc_url_raw( (string) $url ),
 				/* translators: 1: vehicle title, 2: photo number. */
 				'alt'    => 0 === $position ? $title : sprintf( __( '%1$s, photo %2$d', 'dealer-inventory-for-autoscout24' ), $title, $position + 1 ),
